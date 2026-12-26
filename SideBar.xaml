@@ -1,0 +1,155 @@
+<Window x:Class="WinBar.SideBar"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:WinBar"
+        Title="WinBar Dock" WindowStyle="None" Background="Transparent" ShowActivated="False"
+        ShowInTaskbar="False" ResizeMode="NoResize" Topmost="True" SizeToContent="Height" Width="68"
+        TextOptions.TextRenderingMode="Grayscale">
+    <Grid>
+        <!-- The window carries the acrylic backdrop and the system rounds it; an outline drawn here would be a second frame -->
+        <Border x:Name="ExpandedPanel" Background="#0AFFFFFF">
+            <Border.ContextMenu>
+                <ContextMenu>
+                    <MenuItem x:Name="DockPinnedItem" Header="一直显示侧栏" IsCheckable="True" Click="DockPinnedItem_Click"/>
+                    <MenuItem x:Name="TopPinnedItem" Header="一直显示顶栏" IsCheckable="True" Click="TopPinnedItem_Click"/>
+                    <MenuItem Header="侧栏位置">
+                        <MenuItem x:Name="DockLeftItem" Header="左边" IsCheckable="True" Tag="Left" Click="DockSideItem_Click"/>
+                        <MenuItem x:Name="DockRightItem" Header="右边" IsCheckable="True" Tag="Right" Click="DockSideItem_Click"/>
+                        <MenuItem x:Name="DockBottomItem" Header="下边（横排，最大化窗口时也能靠近呼出）" IsCheckable="True" Tag="Bottom" Click="DockSideItem_Click"/>
+                    </MenuItem>
+                    <MenuItem Header="外观">
+                        <MenuItem x:Name="LookAutoItem" Header="跟随 Windows" IsCheckable="True" Tag="auto" Click="LookItem_Click"/>
+                        <MenuItem x:Name="LookLightItem" Header="浅色" IsCheckable="True" Tag="light" Click="LookItem_Click"/>
+                        <MenuItem x:Name="LookDarkItem" Header="深色" IsCheckable="True" Tag="dark" Click="LookItem_Click"/>
+                    </MenuItem>
+                    <MenuItem x:Name="FencesItem" Header="桌面文件夹（像手机一样分组）" IsCheckable="True" Click="FencesItem_Click"/>
+                    <MenuItem x:Name="HideDesktopItem" Header="隐藏桌面图标" IsCheckable="True" Click="HideDesktopItem_Click"/>
+                    <MenuItem x:Name="WindowTabsItem" Header="窗口标签（按住 Shift 拖到另一窗口标题栏合并）" IsCheckable="True" Click="WindowTabsItem_Click"/>
+                    <MenuItem x:Name="AutoStartItem" Header="开机自启动" IsCheckable="True" Click="AutoStartItem_Click"/>
+                    <MenuItem Header="动态壁纸">
+                        <MenuItem x:Name="WallpaperItem" Header="启用动态壁纸（双击桌面暂停）" IsCheckable="True" Click="WallpaperItem_Click"/>
+                        <MenuItem Header="换下一个" Click="WallpaperNext_Click"/>
+                        <MenuItem Header="选择视频…" Click="WallpaperPick_Click"/>
+                        <MenuItem Header="打开壁纸文件夹" Click="WallpaperFolder_Click"/>
+                    </MenuItem>
+                    <Separator/>
+                    <MenuItem Header="WinBar 设置…" Click="Settings_Click"/>
+                    <MenuItem Header="任务管理器" Click="TaskMgr_Click"/>
+                    <MenuItem Header="任务栏设置" Click="TaskbarSettings_Click"/>
+                    <Separator/>
+                    <MenuItem Header="重启 WinBar" Click="Restart_Click"/>
+                    <MenuItem Header="退出 WinBar（恢复系统任务栏）" Click="Exit_Click"/>
+                </ContextMenu>
+            </Border.ContextMenu>
+            <!-- macOS-style: apps first, then a divider and WinBar's own buttons (app library, background apps, pin).
+                 Cell sizes and edge alignment are set in code for the dock's side. -->
+            <StackPanel x:Name="RootPanel">
+                <StackPanel x:Name="AppsPanel" Background="Transparent"
+                            MouseMove="AppsPanel_MouseMove" MouseLeave="AppsPanel_MouseLeave"/>
+
+                <Border x:Name="SepBottom" Background="{StaticResource DockSep}"/>
+
+                <Button x:Name="LaunchBtn" Style="{StaticResource DockItem}" Click="Launch_Click" ToolTip="应用库">
+                    <!-- Launchpad-like tile: 3x3 dots on a dark glass squircle -->
+                    <Border x:Name="LaunchTile" Width="40" Height="40" CornerRadius="9" BorderBrush="#3DFFFFFF" BorderThickness="0.75">
+                        <Border.Effect><DropShadowEffect BlurRadius="5" ShadowDepth="1" Direction="270" Opacity="0.3"/></Border.Effect>
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#FF5B6270" Offset="0"/>
+                                <GradientStop Color="#FF353A45" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <UniformGrid Rows="3" Columns="3" Width="20" Height="20">
+                            <Ellipse Margin="1.2" Fill="#FFFF6B6B"/>
+                            <Ellipse Margin="1.2" Fill="#FFFFB84D"/>
+                            <Ellipse Margin="1.2" Fill="#FFFFE066"/>
+                            <Ellipse Margin="1.2" Fill="#FF6BDB7B"/>
+                            <Ellipse Margin="1.2" Fill="#FF4CC2FF"/>
+                            <Ellipse Margin="1.2" Fill="#FF7B8CFF"/>
+                            <Ellipse Margin="1.2" Fill="#FFC77DFF"/>
+                            <Ellipse Margin="1.2" Fill="#FFFF7EB6"/>
+                            <Ellipse Margin="1.2" Fill="#FFF2F2F2"/>
+                        </UniformGrid>
+                    </Border>
+                </Button>
+
+                <Button x:Name="TrayBtn" Style="{StaticResource DockItem}" Click="TrayBtn_Click" ToolTip="后台程序">
+                    <Grid x:Name="TrayTile" Width="40" Height="40">
+                        <Border CornerRadius="9" BorderBrush="#3DFFFFFF" BorderThickness="0.75">
+                            <Border.Effect><DropShadowEffect BlurRadius="5" ShadowDepth="1" Direction="270" Opacity="0.3"/></Border.Effect>
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#FF4A4F5B" Offset="0"/>
+                                    <GradientStop Color="#FF2A2D35" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <UniformGrid Rows="2" Columns="2" Width="16" Height="16">
+                                <Border Margin="1.3" CornerRadius="2" Background="#F2FFFFFF"/>
+                                <Border Margin="1.3" CornerRadius="2" Background="#F2FFFFFF"/>
+                                <Border Margin="1.3" CornerRadius="2" Background="#F2FFFFFF"/>
+                                <Border Margin="1.3" CornerRadius="2" Background="#FF4CC2FF"/>
+                            </UniformGrid>
+                        </Border>
+                        <!-- macOS-style red count badge -->
+                        <Border x:Name="TrayBadge" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-5,-6,0"
+                                MinWidth="17" Height="17" CornerRadius="8.5" Padding="4,0" Background="#FFFF3B30" Visibility="Collapsed">
+                            <TextBlock x:Name="TrayCount" Style="{StaticResource LabelStrong}" FontSize="10" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
+                        </Border>
+                    </Grid>
+                </Button>
+
+                <Button x:Name="PinBtn" Style="{StaticResource DockItem}" Click="Pin_Click">
+                    <local:PinIcon x:Name="PinTile"/>
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- Background (tray) icons -->
+        <Popup x:Name="TrayPopup" PlacementTarget="{Binding ElementName=TrayBtn}" Placement="Right" HorizontalOffset="14" VerticalOffset="-8"
+               StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" Closed="TrayPopup_Closed">
+            <Border Background="{StaticResource PopupBg}" CornerRadius="12" Padding="8" BorderBrush="{StaticResource PopupEdge}" BorderThickness="0.75" Margin="0,0,10,12" Effect="{StaticResource PopupShadow}">
+                <ItemsControl x:Name="TrayItems">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Width="176"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Width="44" Height="44" CornerRadius="6" ToolTip="{Binding Title}"
+                                    MouseEnter="TrayIcon_MouseEnter" MouseLeave="TrayIcon_MouseLeave" MouseMove="TrayIcon_MouseMove"
+                                    MouseDown="TrayIcon_MouseDown" MouseUp="TrayIcon_MouseUp">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Style.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource Hover}"/>
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <Image Source="{Binding Icon}" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
+        </Popup>
+
+        <!-- Overflow apps -->
+        <Popup x:Name="OverflowPopup" Placement="Right" HorizontalOffset="14" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+            <Border Background="{StaticResource PopupBg}" CornerRadius="12" Padding="6" BorderBrush="{StaticResource PopupEdge}" BorderThickness="0.75" Margin="0,0,10,12" Effect="{StaticResource PopupShadow}">
+                <WrapPanel x:Name="OverflowPanel" MaxWidth="240"/>
+            </Border>
+        </Popup>
+
+        <!-- Window picker for apps with several windows -->
+        <Popup x:Name="WindowsPopup" Placement="Right" HorizontalOffset="14" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+            <Border Background="{StaticResource PopupBg}" CornerRadius="12" Padding="6" BorderBrush="{StaticResource PopupEdge}" BorderThickness="0.75" Margin="0,0,10,12" Effect="{StaticResource PopupShadow}">
+                <StackPanel x:Name="WindowsPanel" Width="300"/>
+            </Border>
+        </Popup>
+    </Grid>
+</Window>

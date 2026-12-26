@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>WinBar.ico</ApplicationIcon>
+    <NoWarn>WFO0003</NoWarn>
+    <AssemblyName>WinBar</AssemblyName>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <!-- Avoid pinning the installed app to the preview SDK's CLR and WPF runtime. -->
+  <Target Name="UseStableDesktopRuntime" BeforeTargets="ProcessFrameworkReferences" Condition="$(NETCoreSdkVersion.Contains('preview'))">
+    <ItemGroup>
+      <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="10.0.0" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="WinBar.Tests" />
+    <PackageReference Include="Google.Apis.Tasks.v1" Version="1.79.0.4352" />
+    <PackageReference Include="Google.Apis.Calendar.v3" Version="1.78.0.4320" />
+    <PackageReference Include="ManagedShell" Version="0.0.374" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.0" />
+    <PackageReference Include="System.Management" Version="11.0.0" />
+  </ItemGroup>
+
+  <!-- SQLite (for the notification database) ships native builds for every platform: keep Windows' only. -->
+  <Target Name="TrimForeignRuntimes" AfterTargets="Build">
+    <ItemGroup>
+      <_ForeignRuntime Include="$(OutDir)runtimes\**\*" Exclude="$(OutDir)runtimes\win\**;$(OutDir)runtimes\win-x64\**" />
+    </ItemGroup>
+    <Delete Files="@(_ForeignRuntime)" />
+    <RemoveDir Directories="@(_ForeignRuntime->'%(RootDir)%(Directory)')" />
+  </Target>
+
+</Project>
