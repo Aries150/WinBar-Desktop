@@ -31,6 +31,8 @@ internal static class ShellChecks
                 !Inside(w + 200, h / 2) && !Inside(w - 1, h + 800), "Secondary screen triggered a primary edge.");
         }
 
+        TopBarChecks.Run();
+
         bool Handles(int hit, int foreground) => WindowTabs.WheelTargetsGroup(hit, foreground, 100, 101);
         Check(Handles(100, 100) && Handles(101, 100), "Active group ignored the wheel.");
         Check(!Handles(200, 200) && !Handles(100, 200) && !Handles(200, 100) && !Handles(0, 100),

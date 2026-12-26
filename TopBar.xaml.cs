@@ -44,14 +44,11 @@ namespace WinBar
         private string? _ssid;
         private DateTime _lastNetPoll = DateTime.MinValue;
 
-        private readonly TopStrip _strip;
         private readonly EdgeAutoHide _autoHide;
         private int _openMenus;
-        private double _lastWidth = 640;
 
         public TopBar(TopStrip strip)
         {
-            _strip = strip;
             InitializeComponent();
             App.KeepOpen(this);
             SourceInitialized += (s, e) =>
@@ -59,15 +56,16 @@ namespace WinBar
                 Native.MakeNoActivate(new WindowInteropHelper(this).Handle);
                 Acrylic.Apply(this, Theme.BarTint, round: true, light: !Theme.Dark, noBorder: true);
             };
-            SizeChanged += (s, e) => { if (ActualWidth > 0) _lastWidth = ActualWidth; CenterOnScreen(); };
+            var placement = new TopBarPlacement(this, strip, () => Native.GetSystemMetrics(0 /* SM_CXSCREEN */));
 
             // Revealed by resting on the top edge near the middle (not the whole edge: maximized
             // windows keep their tabs and title bars up there), for a little longer than the dock.
             _autoHide = new EdgeAutoHide(this, strip, EdgeAutoHide.Edge.Top,
                 shownPos: () => (TopStrip.StripHeight - ActualHeight) / 2,
-                isTrigger: p => p.Y <= 1 && Math.Abs(p.X - SystemParameters.PrimaryScreenWidth / 2) <= _lastWidth / 2 + 40,
+                isTrigger: placement.IsTrigger,
                 isBusy: () => _openMenus > 0 || PowerPopup.IsOpen || CcPopup.IsOpen || BatPopup.IsOpen || WpPopup.IsOpen || BtPopup.IsOpen,
                 dwellMs: 200);
+            SizeChanged += (_, e) => { if (e.HeightChanged) _autoHide.Reposition(); };
             strip.FullScreenChanged += full => _autoHide.Suppressed = full;
             foreach (var p in new[] { PowerPopup, CcPopup, BatPopup, WpPopup, BtPopup }) Motion.Attach(p);
             WallpaperRotation.Changed += () => Dispatcher.BeginInvoke(() => { if (WpPopup.IsOpen) FillWallpapers(); });
@@ -187,13 +185,6 @@ namespace WinBar
         }
 
         #endregion
-
-        // Only the horizontal position; the vertical one belongs to the auto-hide slide.
-        private void CenterOnScreen()
-        {
-            Left = (SystemParameters.PrimaryScreenWidth - ActualWidth) / 2;
-            _autoHide.Reposition();
-        }
 
         public void Start()
         {
