@@ -97,6 +97,7 @@ namespace WinBar
         private static bool OnBattery() => Native.GetSystemPowerStatus(out var s) && s.ACLineStatus == 0;
 
         /// <summary>True when some visible, non-minimized window fills the primary monitor's work area.</summary>
+        private static IntPtr _covering;
         private static bool DesktopCovered()
         {
             var primary = MonitorFromPoint(new Native.POINT(), 1 /*MONITOR_DEFAULTTOPRIMARY*/);
@@ -105,7 +106,7 @@ namespace WinBar
             var work = mi.rcWork;
 
             bool covered = false;
-            EnumWindows((h, l) =>
+            bool Inspect(IntPtr h, IntPtr l)
             {
                 if (!IsWindowVisible(h) || Native.IsIconic(h) || Native.IsOwnWindow(h)) return true;
                 if (MonitorFromWindow(h, 0) != primary) return true;
@@ -115,16 +116,22 @@ namespace WinBar
                 string cls = Native.ClassOf(h);
                 if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd") return true;
                 if (!GetWindowRect(h, out var r)) return true;
-                // Nearly all of it counts: a full-screen tab group leaves a row for its tabs on top.
+                // Pause even if a narrow band of the wallpaper remains visible.
                 long shown = (long)Math.Max(0, Math.Min(r.R, work.R) - Math.Max(r.L, work.L)) * Math.Max(0, Math.Min(r.B, work.B) - Math.Max(r.T, work.T));
                 long whole = (long)(work.R - work.L) * (work.B - work.T);
                 if (IsZoomed(h) || shown * 100 >= whole * 93)
                 {
+                    _covering = h;
                     covered = true;
                     return false;
                 }
                 return true;
-            }, IntPtr.Zero);
+            }
+            // Revalidate the full predicate, including geometry and virtual desktop.
+            // The same maximized window often stays visible for hours.
+            if (_covering != IntPtr.Zero && !Inspect(_covering, IntPtr.Zero)) return true;
+            _covering = IntPtr.Zero;
+            EnumWindows(Inspect, IntPtr.Zero);
             return covered;
         }
     }

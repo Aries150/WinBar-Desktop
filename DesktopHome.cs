@@ -60,6 +60,8 @@ namespace WinBar
             public TextBlock Empty = null!;   // only group panels have an empty-state label
             public Dictionary<string, (string Name, Border Tile)> Icons = new(StringComparer.OrdinalIgnoreCase);
             public TodoWidget? Todo;   // set on the to-do panel
+            public DesktopStatus? Status;
+            public CodexQuotaWidget? Quota;
             public Rect Box;
             public bool Unrolled;   // a rolled-up panel shown whole while the pointer is on it
             public double RowSnap;  // > 0: the body's height goes in whole rows of this height (notifications)
@@ -222,11 +224,16 @@ namespace WinBar
             if (!notify.HiddenOnDesktop)
             {
                 double h = TitleH + NotificationWidget.DefaultBodyH;
-                Rect box = notify.Box is { Length: 4 } n ? Clamp(SnapRows(new Rect(n[0], n[1], n[2], n[3])), NotifyMinH)
-                    : todoPanel is { } t ? Clamp(new Rect(t.Box.X, t.Box.Bottom + Gap, t.Box.Width, h), NotifyMinH)
-                    : Clamp(RightSlot(placed) with { Height = h }, NotifyMinH);
+                // Stored heights describe just the original notification rows. Toggling the footer
+                // or loading a layout from an earlier version must not lose rows or grow it twice.
+                Rect box = notify.Box is { Length: 4 } n ? new Rect(n[0], n[1], n[2], n[3])
+                    : todoPanel is { } t ? new Rect(t.Box.X, t.Box.Bottom + Gap, t.Box.Width, h)
+                    : RightSlot(placed) with { Height = h };
+                box.Height += QuotaHeight;
+                box = Clamp(SnapRows(box, _area.Height), NotifyMinH);
                 var p = BindPanel(NotifyKey, notify, box, PanelKind.Notify);
                 p.RowSnap = NotificationWidget.RowH;
+                p.Quota!.Visibility = App.Config.HideCodexQuota ? Visibility.Collapsed : Visibility.Visible;
             }
             foreach (var key in _panels.Keys.Where(key => !live.Contains(key)).ToArray())
             {
@@ -238,13 +245,16 @@ namespace WinBar
 
         private const string TodoKey = "\u0001todo", NotifyKey = "\u0001notify";
         /// <summary>The notifications panel: one row at the least.</summary>
-        private const double NotifyMinH = TitleH + NotificationWidget.DefaultBodyH - NotificationWidget.RowH;
+        private static double QuotaHeight => App.Config.HideCodexQuota ? 0 : CodexQuotaWidget.PanelHeight;
+        private static double NotifyMinH => TitleH + NotificationWidget.DefaultBodyH - NotificationWidget.RowH + QuotaHeight;
 
         /// <summary>The notifications panel's height rounded to whole rows.</summary>
-        private static Rect SnapRows(Rect r)
+        private static Rect SnapRows(Rect r, double available)
         {
-            double chrome = TitleH + NotificationWidget.DefaultBodyH - 2 * NotificationWidget.RowH;
-            r.Height = chrome + Math.Max(1, Math.Round((r.Height - chrome) / NotificationWidget.RowH)) * NotificationWidget.RowH;
+            const double row = NotificationWidget.RowH;
+            double chrome = NotifyMinH - row;
+            double maximum = Math.Max(1, Math.Floor((available - chrome) / row));
+            r.Height = chrome + Math.Clamp(Math.Round((r.Height - chrome) / row), 1, maximum) * row;
             return r;
         }
         private enum PanelKind { Group, Todo, Notify }
@@ -309,23 +319,27 @@ namespace WinBar
             foreach (var x in edgesX) { if (move) TryX(r.Left, x); TryX(r.Right, x); }
             foreach (var y in edgesY) { if (move) TryY(r.Top, y); TryY(r.Bottom, y); }
             if (move) r.Offset(dx, dy);
-            else { r.Width = Math.Max(MinW, r.Width + dx); r.Height = Math.Max(MinH, r.Height + dy); }
+            else { r.Width = Math.Max(MinW, r.Width + dx); r.Height = Math.Max(self.Quota != null ? NotifyMinH : MinH, r.Height + dy); }
             return r;
         }
 
         private void Place(Fence p)
         {
+            if (p.Status != null) p.Chevron.Visibility = p.Box.Width < 235 ? Visibility.Hidden : Visibility.Visible;
             Canvas.SetLeft(p.Root, p.Box.X);
             Canvas.SetTop(p.Root, p.Box.Y);
             p.Root.Width = p.Box.Width;
             if (p.Root.HasAnimatedProperties) p.Root.BeginAnimation(HeightProperty, null);
             p.Root.Height = p.Group.Collapsed && !p.Unrolled ? TitleH : p.Box.Height;
+            p.Status?.SetExpanded(!p.Group.Collapsed || p.Unrolled);
+            p.Quota?.SetExpanded(!p.Group.Collapsed || p.Unrolled);
         }
 
         private void Save(Fence p)
         {
             if (App.Config.LayoutLocked) return;
-            p.Group.Box = new[] { Math.Round(p.Box.X), Math.Round(p.Box.Y), Math.Round(p.Box.Width), Math.Round(p.Box.Height) };
+            double height = p.Box.Height - (p.Quota != null ? QuotaHeight : 0);
+            p.Group.Box = new[] { Math.Round(p.Box.X), Math.Round(p.Box.Y), Math.Round(p.Box.Width), Math.Round(height) };
             App.Config.Save();
         }
 
@@ -372,7 +386,7 @@ namespace WinBar
             title.DragDelta += (s, e) =>
             {
                 if (App.Config.LayoutLocked) return;
-                p.Box = Clamp(SnapToOthers(p, new Rect(p.Box.X + e.HorizontalChange, p.Box.Y + e.VerticalChange, p.Box.Width, p.Box.Height), move: true));
+                p.Box = Clamp(SnapToOthers(p, new Rect(p.Box.X + e.HorizontalChange, p.Box.Y + e.VerticalChange, p.Box.Width, p.Box.Height), move: true), isNotify ? NotifyMinH : MinH);
                 Canvas.SetLeft(p.Root, p.Box.X);
                 Canvas.SetTop(p.Root, p.Box.Y);
             };
@@ -384,12 +398,23 @@ namespace WinBar
             p.Tiles = new WrapPanel { ItemWidth = TileW, ItemHeight = TileH, Margin = new Thickness(Pad, Pad - 2, Pad, Pad), Background = Brushes.Transparent };
             UIElement body;
             if (isTodo)
-                body = p.Todo = new TodoWidget(n => name.Text = n > 0 ? $"待办  {n}" : "待办", TakeKeyboard);
+            {
+                name.Visibility = Visibility.Collapsed;
+                p.Chevron.Margin = new Thickness(0, 0, 90, 6);
+                p.Status = new DesktopStatus();
+                body = p.Todo = new TodoWidget(n => title.ToolTip = (n > 0 ? $"待办  {n}" : "待办") + "\n拖动移动，双击折叠/展开", TakeKeyboard);
+            }
             else if (isNotify)
             {
                 var feed = new NotificationWidget(n => name.Text = n > 0 ? $"通知  {n}" : "通知");
                 titleBar.Children.Add(NewestButton(feed));
-                body = feed;
+                p.Quota = new CodexQuotaWidget { Visibility = App.Config.HideCodexQuota ? Visibility.Collapsed : Visibility.Visible };
+                Grid.SetRow(p.Quota, 1);
+                body = new Grid
+                {
+                    RowDefinitions = { new RowDefinition(), new RowDefinition { Height = GridLength.Auto } },
+                    Children = { feed, p.Quota },
+                };
             }
             else
             {
@@ -405,7 +430,7 @@ namespace WinBar
             p.Body = new ScrollViewer
             {
                 Content = body, VerticalScrollBarVisibility = isNotify ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Focusable = false, Margin = new Thickness(0, TitleH, 0, 0),
+                Focusable = false, Margin = new Thickness(0, isTodo ? DesktopStatus.HeaderHeight : TitleH, 0, 0),
             };
             p.Body.MouseRightButtonUp += (s, e) =>
             {
@@ -424,6 +449,7 @@ namespace WinBar
             };
 
             var grid = new Grid { Children = { p.Body, titleBar } };
+            if (p.Status != null) grid.Children.Add(p.Status);
             AddResizers(grid, p);
             p.Root = new Border
             {
@@ -522,6 +548,8 @@ namespace WinBar
 
         private static void AnimateHeight(Fence p, double to)
         {
+            p.Status?.SetExpanded(to > TitleH);
+            p.Quota?.SetExpanded(to > TitleH);
             p.Root.BeginAnimation(HeightProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(140)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
 
@@ -560,7 +588,7 @@ namespace WinBar
                 t.DragCompleted += (s, e) =>
                 {
                     // Notifications settle on whole rows once the edge is let go.
-                    if (p.RowSnap > 0) { p.Box = SnapRows(p.Box); Place(p); }
+                    if (p.RowSnap > 0) { p.Box = SnapRows(p.Box, _area.Height - p.Box.Y); Place(p); }
                     Save(p);
                 };
                 return t;
@@ -895,6 +923,12 @@ namespace WinBar
                 App.Config.Save();
                 NotificationFeed.RefreshView();
             }).IsChecked = App.Config.GroupNotifications;
+            Add(menu, "显示 Codex 额度", () =>
+            {
+                App.Config.HideCodexQuota = !App.Config.HideCodexQuota;
+                App.Config.Save();
+                DesktopFences.Refresh();
+            }).IsChecked = !App.Config.HideCodexQuota;
             int count = NotificationFeed.Items.Count;
             Add(menu, count > 0 ? $"清除全部通知（{count} 条）" : "清除全部通知", NotificationFeed.ClearAll).IsEnabled = count > 0;
             Add(menu, "通知设置…", () =>

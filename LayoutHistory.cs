@@ -50,14 +50,39 @@ internal sealed class LayoutHistory
         _restoring = true;
         try
         {
-            Apply(cfg, raw);
-            cfg.Save();
-            if (cfg.SaveError != null) { Apply(cfg, old); return false; }
+            if (!TryApply(cfg, raw)) return false;
             if (redo) { _future.Pop(); _past.Add(old); }
             else { _past.RemoveAt(_past.Count - 1); _future.Push(old); }
             return true;
         }
         finally { _restoring = false; }
+    }
+
+    private static bool TryApply(Config cfg, byte[] raw)
+    {
+        // Preserve object identity: visible panels and in-progress drags still refer
+        // to the old groups if a write fails. A later unrelated save must not commit it.
+        var groups = cfg.LaunchGroups;
+        var inbox = cfg.LaunchInbox;
+        var todo = (cfg.TodoPanel.Box, cfg.TodoPanel.Collapsed, cfg.TodoPanel.HiddenOnDesktop);
+        var notify = (cfg.NotifyPanel.Box, cfg.NotifyPanel.Collapsed, cfg.NotifyPanel.HiddenOnDesktop);
+        bool saved = false;
+        try
+        {
+            Apply(cfg, raw);
+            cfg.Save();
+            return saved = cfg.SaveError == null && cfg.ReadOnlyReason == null;
+        }
+        finally
+        {
+            if (!saved)
+            {
+                cfg.LaunchGroups = groups;
+                cfg.LaunchInbox = inbox;
+                (cfg.TodoPanel.Box, cfg.TodoPanel.Collapsed, cfg.TodoPanel.HiddenOnDesktop) = todo;
+                (cfg.NotifyPanel.Box, cfg.NotifyPanel.Collapsed, cfg.NotifyPanel.HiddenOnDesktop) = notify;
+            }
+        }
     }
 
     private static void Apply(Config cfg, byte[] raw)
@@ -101,9 +126,7 @@ internal sealed class LayoutHistory
     internal static void RestoreSnapshot(Config cfg, string file)
     {
         if (cfg.ReadOnlyReason != null) throw new InvalidOperationException(cfg.ReadOnlyReason);
-        Apply(cfg, File.ReadAllBytes(file));
-        cfg.Save();
-        if (cfg.SaveError != null) throw new IOException(cfg.SaveError);
+        if (!TryApply(cfg, File.ReadAllBytes(file))) throw new IOException(cfg.SaveError ?? cfg.ReadOnlyReason);
     }
 
     internal static void Organize(LaunchGroup group)

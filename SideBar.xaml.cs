@@ -32,6 +32,7 @@ namespace WinBar
         /// <summary>The entry in Config.Pinned this came from (a path or shell:AppsFolder\AUMID).</summary>
         public string? PinPath;
         public bool IsPinned;
+        public bool IsFolder;
         public ImageSource? Icon;
         public readonly List<ApplicationWindow> Windows = new();
     }
@@ -108,6 +109,9 @@ namespace WinBar
         private readonly EdgeAutoHide _autoHide;
         private int _openMenus;
         private readonly DispatcherTimer _timer;
+        private long _nextWindowAudit;
+        private Action? _scheduleRefresh;
+        internal static long WindowAudits, ButtonsMade, ButtonsReused;
         private readonly Dictionary<string, string> _lnkTargets = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(AppEntry entry, Button button, Border indicator)> _rendered = new();
         private List<AppEntry> _entries = new();
@@ -171,13 +175,14 @@ namespace WinBar
                     DockSide.Bottom => p.Y >= SystemParameters.PrimaryScreenHeight - 2,
                     _ => p.X <= 1,
                 },
-                isBusy: () => _dragging || _openMenus > 0 || TrayPopup.IsOpen || OverflowPopup.IsOpen || WindowsPopup.IsOpen || TrayMenuOpen(),
+                isBusy: () => _dragging || _preview != null || _openMenus > 0 || TrayPopup.IsOpen || OverflowPopup.IsOpen || WindowsPopup.IsOpen || TrayMenuOpen(),
                 dwellMs: 100)
             {
                 // At the bottom the dock covers no scroll bar or window button, so a maximized window in front
                 // doesn't need the click-to-reveal guard; a game or a window covering the whole monitor still does.
                 ClickOnlyOverMaximized = side != DockSide.Bottom,
             };
+            InitPreviews();
             _autoHide.StateChanged += UpdatePinState;
             _autoHide.StateChanged += () => _peek.SetDockState(_autoHide.Revealed, _autoHide.Suppressed);
             strip.HintClicked += () => _autoHide.Reveal();
@@ -196,16 +201,24 @@ namespace WinBar
             _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = RefreshInterval() };
             var changes = _shell.Tasks.GroupedWindows as System.Collections.Specialized.INotifyCollectionChanged;
             var update = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(90) };
-            update.Tick += (_, _) => { update.Stop(); if (IsVisible || App.Config.KeepVisible.Count != 0) Refresh(false); };
+            update.Tick += (_, _) =>
+            {
+                update.Stop();
+                if (!TodoReminder.Locked && (IsVisible || App.Config.KeepVisible.Count != 0 || ObserveTransfers)) Refresh(false);
+            };
             void Schedule(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
             {
                 if (!update.IsEnabled) update.Start();
             }
             if (changes != null) changes.CollectionChanged += Schedule;
+            _scheduleRefresh = () => { if (!update.IsEnabled) update.Start(); };
             _timer.Tick += (s, e) =>
             {
                 if (TodoReminder.Locked) return;
-                Refresh(false);
+                var delay = RefreshInterval();
+                if (_timer.Interval != delay) _timer.Interval = delay;
+                if (changes == null || Environment.TickCount64 >= _nextWindowAudit) Refresh(false);
+                else { UpdateTrayCount(); UpdateStatus(); }
             };
             _timer.Start();
             IsVisibleChanged += (_, _) =>
@@ -217,6 +230,7 @@ namespace WinBar
             {
                 _timer.Stop();
                 update.Stop();
+                TrackTransfers([]);
                 if (changes != null) changes.CollectionChanged -= Schedule;
                 _pinWatcher?.Dispose();
                 App.ForegroundChanged -= OnForegroundChanged;
@@ -228,7 +242,7 @@ namespace WinBar
                 // The click watcher polls, so a quick right-click on a tray icon can be seen only after the app's
                 // menu has opened under the cursor, which looks like a click outside WinBar. Ignore that one.
                 if (Environment.TickCount64 - _trayMenuAt > 400) TrayPopup.IsOpen = false;
-                OverflowPopup.IsOpen = WindowsPopup.IsOpen = false;
+                DismissDockDetails();
             };
             // In the constructor, not Loaded: an auto-hidden dock isn't loaded until it is first shown.
             WatchTaskbarPins();
@@ -249,7 +263,7 @@ namespace WinBar
         // Recheck promptly for a visible dock or a pinned mini-icon. Hidden docks
         // catch up on reveal and still sample progress changes in the background.
         private TimeSpan RefreshInterval() =>
-            TimeSpan.FromMilliseconds(IsVisible || App.Config.KeepVisible.Count != 0 ? 900 : 5000);
+            TimeSpan.FromMilliseconds(IsVisible || App.Config.KeepVisible.Count != 0 ? 900 : RuntimeStats.Economy ? 10000 : 5000);
 
         // Volume / network / power are shown in the top bar already.
         private static bool IsSystemTrayIcon(TrayIcon t)
@@ -262,6 +276,9 @@ namespace WinBar
 
         private void OnForegroundChanged()
         {
+            // Catch newly revealed Electron/Store windows even before the fallback audit.
+            if (!_entries.Any(e => e.Windows.Any(w => w.Handle == App.LastForeground))) _scheduleRefresh?.Invoke();
+            ClosePreview();
             // Tray icons' apps bring themselves (and back) to the front around their menus. Once a menu was
             // opened from the panel (StaysOpen), only a click outside WinBar closes it, as on Windows.
             if (!TrayPopup.StaysOpen && !TrayMenuOpen()) TrayPopup.IsOpen = false;
@@ -278,6 +295,7 @@ namespace WinBar
             _autoHide.Start(App.Config.DockPinned);
             UpdatePinState();
             _peek.SetDockState(_autoHide.Revealed, _autoHide.Suppressed);
+            if (ObserveTransfers && !IsLoaded) Refresh(false);
         }
 
         public bool Pinned
@@ -305,7 +323,6 @@ namespace WinBar
             DockLeftItem.IsChecked = App.Config.Dock == DockSide.Left;
             DockRightItem.IsChecked = App.Config.Dock == DockSide.Right;
             DockBottomItem.IsChecked = App.Config.Dock == DockSide.Bottom;
-            WindowTabsItem.IsChecked = App.Config.WindowTabs;
             LookAutoItem.IsChecked = Theme.Appearance == "auto";
             LookLightItem.IsChecked = Theme.Appearance == "light";
             LookDarkItem.IsChecked = Theme.Appearance == "dark";
@@ -347,14 +364,7 @@ namespace WinBar
             AutoStartItem.IsEnabled = true;
         }
 
-        private void WindowTabsItem_Click(object sender, RoutedEventArgs e)
-        {
-            App.Config.WindowTabs = WindowTabsItem.IsChecked;
-            App.Config.Save();
-            if (App.Config.WindowTabs) WindowTabs.Start(); else WindowTabs.Stop();
-        }
-
-        /// <summary>Shown for a moment over a game (Win key).</summary>
+        /// <summary>Shown briefly over a game (Win key).</summary>
         public void Peek() => _autoHide.Peek();
 
         private void Pin_Click(object sender, RoutedEventArgs e) => Pinned = !Pinned;
@@ -604,9 +614,9 @@ namespace WinBar
         /// <summary>The dock, for the menus elsewhere that pin to it.</summary>
         internal static SideBar? Instance { get; private set; }
 
-        /// <summary>What the dock can hold: a file (an app, a shortcut, a document) or a Store app.</summary>
+        /// <summary>Pin a reference. A folder opens as a stack, its contents stay in place.</summary>
         internal static bool CanPin(string path) =>
-            path.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase) || File.Exists(path);
+            path.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase) || File.Exists(path) || Directory.Exists(path);
 
         /// <summary>Same app: same path, or shortcuts / exes that lead to the same program.</summary>
         private string PinKey(string path)
@@ -700,12 +710,14 @@ namespace WinBar
                     IsPinned = true, Icon = DockIcons.Get(path),
                 };
             }
-            bool isLnk = path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
+            bool folder = Directory.Exists(path);
+            bool isLnk = !folder && path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
             string target = isLnk ? ResolveLnk(path) : path;
             return new AppEntry
             {
                 Key = (string.IsNullOrEmpty(target) ? path : target).ToLowerInvariant(),
-                Name = isLnk ? Path.GetFileNameWithoutExtension(path) : FriendlyName(path),
+                Name = folder ? new DirectoryInfo(path).Name : isLnk ? Path.GetFileNameWithoutExtension(path) : FriendlyName(path),
+                IsFolder = folder,
                 LaunchPath = path,
                 PinPath = path,
                 IsPinned = true,
@@ -730,6 +742,9 @@ namespace WinBar
             // Apps that create their window hidden or cloaked and show it later (Electron, Store and
             // Office apps) would then stay missing, so re-evaluate every window on each refresh.
             if (_dragging || _refreshing) return;
+            using var sample = RuntimeStats.Dock.Start();
+            _nextWindowAudit = Environment.TickCount64 + (RuntimeStats.Economy ? 9000 : 4500);
+            WindowAudits++;
             var windows = new List<ApplicationWindow>();
             _refreshing = true;
             try
@@ -745,9 +760,10 @@ namespace WinBar
                 && windows.Select(w => w.Handle).SequenceEqual(_lastHandles))
             { UpdateTrayCount(); UpdateStatus(); return; }
             _lastHandles = windows.Select(w => w.Handle).ToArray();
+            TrackTransfers(windows);
             _lastPins = App.Config.Pinned.ToArray();
 
-            var entries = App.Config.Pinned.Where(p => p.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase) || File.Exists(p))
+            var entries = App.Config.Pinned.Where(CanPin)
                 .Select(EntryForPinned).ToList();
             foreach (var w in windows)
             {
@@ -769,34 +785,82 @@ namespace WinBar
                 }
                 entry.Windows.Add(w);
             }
+            if (_completed.Count != 0) _completed.IntersectWith(windows);
             _entries = entries;
-            Render();
+            Render(!force);
             UpdateTrayCount();
         }
 
-        private void Render()
-        {
-            AppsPanel.Children.Clear();
-            OverflowPanel.Children.Clear();
-            _rendered.Clear();
-            _dockIcons.Clear();
-            _dots.Clear();
-            _boxes.Clear();
-            HideLabel();
+        internal static bool SameButton(AppEntry a, AppEntry b) =>
+            a.Key == b.Key && a.Key.Length != 0 && a.Name == b.Name && a.PinPath == b.PinPath &&
+            a.LaunchPath == b.LaunchPath && a.Aumid == b.Aumid && a.IsPinned == b.IsPinned && a.IsFolder == b.IsFolder &&
+            ReferenceEquals(a.Icon, b.Icon) && a.Windows.SequenceEqual(b.Windows, ReferenceEqualityComparer.Instance);
 
+        private void Render(bool incremental = false)
+        {
             // The dock grows with the number of apps until it would no longer fit on screen.
             double maxHeight = (Horizontal ? SystemParameters.WorkArea.Width : SystemParameters.WorkArea.Height) - 24 - DockChrome;
             int capacity = Math.Max(1, (int)(maxHeight / ItemHeight));
             bool overflow = _entries.Count > capacity;
             int visible = overflow ? capacity - 1 : _entries.Count;
 
+            // Keep the existing handlers only when they still point to exactly the same
+            // window objects. Rebuild on drag, explicit refresh and overflow transitions.
+            incremental &= !overflow && OverflowPanel.Children.Count == 0 && AppsPanel.Children.Count == _rendered.Count;
+            var reuse = new Dictionary<AppEntry, (Button Button, Border Indicator)>();
+            if (incremental)
+            {
+                foreach (var (entry, button, indicator) in _rendered)
+                {
+                    int index = _entries.FindIndex(e => SameButton(entry, e) && !reuse.ContainsKey(e));
+                    if (index >= 0)
+                    {
+                        _entries[index] = entry;
+                        reuse.Add(entry, (button, indicator));
+                    }
+                    else
+                    {
+                        if (_previewAnchor == button) ClosePreview();
+                        AppsPanel.Children.Remove(button);
+                        _dots.Remove(entry);
+                        _boxes.Remove(entry);
+                    }
+                }
+            }
+            else
+            {
+                ClosePreview();
+                AppsPanel.Children.Clear();
+                OverflowPanel.Children.Clear();
+                _dots.Clear();
+                _boxes.Clear();
+            }
+            _rendered.Clear();
+            _dockIcons.Clear();
             for (int i = 0; i < _entries.Count; i++)
             {
-                var (btn, ind, icon) = MakeAppButton(_entries[i]);
-                _rendered.Add((_entries[i], btn, ind));
+                var entry = _entries[i];
+                Button btn;
+                Border ind;
+                FrameworkElement icon;
+                if (reuse.TryGetValue(entry, out var old))
+                {
+                    (btn, ind, icon) = (old.Button, old.Indicator, _boxes[entry]);
+                    ButtonsReused++;
+                }
+                else
+                {
+                    (btn, ind, icon) = MakeAppButton(entry);
+                    ButtonsMade++;
+                }
+                _rendered.Add((entry, btn, ind));
                 if (i < visible)
                 {
-                    AppsPanel.Children.Add(btn);
+                    if (i >= AppsPanel.Children.Count || AppsPanel.Children[i] != btn)
+                    {
+                        if (btn.Parent == AppsPanel) AppsPanel.Children.Remove(btn);
+                        AppsPanel.Children.Insert(i, btn);
+                    }
                     _dockIcons.Add(icon);
                 }
                 else OverflowPanel.Children.Add(btn);
@@ -829,8 +893,10 @@ namespace WinBar
                 AppsPanel.Children.Add(more);
             }
             UpdateActive();
-            UpdateStatus();
             _peek.SetEntries(_entries.Where(e => App.Config.KeepVisible.Contains(e.Key)).ToList(), this);
+            foreach (var key in _attention.Keys.Where(key => !_entries.Any(e => e.Key == key)).ToArray())
+                _attention.Remove(key);
+            UpdateStatus();
         }
 
         #region App status (busy / needs attention / done)
@@ -838,7 +904,7 @@ namespace WinBar
         internal enum Status { None, Busy, Paused, Error, Attention, Done }
 
         private readonly Dictionary<AppEntry, Ellipse> _dots = new();
-        private readonly HashSet<string> _busyKeys = new(), _doneKeys = new();
+        private readonly HashSet<ApplicationWindow> _completed = new(ReferenceEqualityComparer.Instance);
 
         internal static Ellipse StatusDot(double size, Thickness margin) => new()
         {
@@ -847,28 +913,37 @@ namespace WinBar
             Stroke = new SolidColorBrush(Color.FromArgb(0xCC, 0x20, 0x20, 0x24)), StrokeThickness = 1.5,
         };
 
-        /// <summary>
-        /// What the app reports through the taskbar: a progress bar (busy / paused / error) or a flashing
-        /// button (wants attention). A busy app that stops being busy is marked done until it's opened.
-        /// </summary>
-        private Status StatusOf(AppEntry entry)
+        // TBPF_* are flags, not ordered severity levels. A missing progress bar can
+        // also mean a cancellation, a window close, or a switch to another task.
+        internal static Status ResolveStatus(int progress, bool flashing, bool completed)
         {
-            if (entry.Windows.Any(w => w.State == ApplicationWindow.WindowState.Flashing)) return Status.Attention;
-            var progress = entry.Windows.Select(w => (int)w.ProgressState).DefaultIfEmpty(0).Max();
             if ((progress & 4) != 0) return Status.Error;
+            if (flashing) return Status.Attention;
             if ((progress & 8) != 0) return Status.Paused;
             if ((progress & 3) != 0) return Status.Busy;
-            return _doneKeys.Contains(entry.Key) ? Status.Done : Status.None;
+            return completed ? Status.Done : Status.None;
         }
+
+        internal static bool IsComplete(int flags, int value, bool wasComplete, bool active)
+            => !active && (flags == 2 && value == 100 || flags == 0 && wasComplete);
 
         private Status UpdateStatusOf(AppEntry entry)
         {
-            bool active = entry.Windows.Any(w => w.Handle == App.LastForeground);
-            var s = StatusOf(entry);
-            if (s == Status.Busy) _busyKeys.Add(entry.Key);
-            else if (_busyKeys.Remove(entry.Key) && s == Status.None && !active) { _doneKeys.Add(entry.Key); s = Status.Done; }
-            if (active && _doneKeys.Remove(entry.Key) && s == Status.Done) s = Status.None;
-            return s;
+            int flags = 0;
+            bool flashing = false, done = false;
+            foreach (var w in entry.Windows)
+            {
+                var state = (int)w.ProgressState;
+                flashing |= w.State == ApplicationWindow.WindowState.Flashing;
+                if (IsComplete(state, w.ProgressValue, _completed.Contains(w), w.Handle == App.LastForeground))
+                {
+                    _completed.Add(w);
+                    done = true;
+                }
+                else _completed.Remove(w);
+                if (state != 2 || w.ProgressValue != 100) flags |= state;
+            }
+            return ResolveStatus(flags, flashing, done);
         }
 
         internal static void Paint(Ellipse dot, Status s)
@@ -932,25 +1007,20 @@ namespace WinBar
             SizeCell(grid, ItemHeight);
 
             var btn = new Button { Style = (Style)FindResource("DockItem"), Content = grid };
-            string label = entry.Windows.Count switch
-            {
-                0 => entry.Name,
-                1 => entry.Windows[0].Title,
-                _ => $"{entry.Name}（{entry.Windows.Count} 个窗口）",
-            };
             _boxes[entry] = box;
-            btn.MouseEnter += (s, e) => ShowLabel(btn, label);
-            btn.MouseLeave += (s, e) => HideLabel();
+            btn.MouseEnter += (s, e) => Hover(entry, btn);
+            btn.MouseLeave += (s, e) => { HideLabel(); LeavePreview(btn); };
+            btn.PreviewMouseWheel += (_, e) => CycleWindows(entry, e);
             btn.Click += (s, e) =>
             {
                 HideLabel();
-                if (entry.Windows.Count == 0) { _launching[entry.Key] = DateTime.Now.AddSeconds(LaunchBounceSeconds); BounceWhileLaunching(entry.Key, box); }
+                if (entry.Windows.Count == 0 && !entry.IsFolder) { _launching[entry.Key] = DateTime.Now.AddSeconds(LaunchBounceSeconds); BounceWhileLaunching(entry.Key, box); }
                 Activate(entry, btn);
             };
             // Rebuilt while still starting (another window came or went): keep bouncing.
             if (entry.Windows.Count == 0 && _launching.TryGetValue(entry.Key, out var until) && until > DateTime.Now)
                 Dispatcher.BeginInvoke(() => BounceWhileLaunching(entry.Key, box), DispatcherPriority.Loaded);
-            btn.MouseRightButtonUp += (s, e) => { HideLabel(); ShowAppMenu(entry, btn); e.Handled = true; };
+            btn.MouseRightButtonUp += (s, e) => { ClosePreview(); ShowAppMenu(entry, btn); e.Handled = true; };
             btn.PreviewMouseLeftButtonDown += (s, e) => { _press = (btn, entry); _pressAt = e.GetPosition(AppsPanel); };
             btn.PreviewMouseMove += DockDrag_Move;
             btn.PreviewMouseLeftButtonUp += DockDrag_Up;
@@ -1090,7 +1160,7 @@ namespace WinBar
                 _dragCount = _dockIcons.Count;
                 if (_dragFrom < 0 || _dragFrom >= _dragCount) { _press = null; return; }   // in the overflow list
                 _dragging = true;
-                HideLabel();
+                ClosePreview();
                 _dragTo = _dragFrom;
                 _dragRemove = false;
                 _mouseY = null;
@@ -1238,9 +1308,17 @@ namespace WinBar
             _peek.UpdateActive();
         }
 
+        internal static Button AnchorForDetails(Button clicked, bool fromOverflow, UIElement? overflowButton) =>
+            fromOverflow && overflowButton is Button more ? more : clicked;
+
         internal void Activate(AppEntry entry, Button btn)
         {
+            ClosePreview();
+            // An overflow button is unmounted when its popup closes. Anchor any
+            // next sheet on the visible overflow tile instead of a detached visual.
+            btn = AnchorForDetails(btn, OverflowPopup.IsOpen, OverflowPopup.PlacementTarget);
             OverflowPopup.IsOpen = false;
+            if (entry.IsFolder && !Private) { ShowStack(entry, btn); return; }
             if (entry.Windows.Count == 0) { Launch(entry); return; }
             if (entry.Windows.Count == 1)
             {
@@ -1249,7 +1327,7 @@ namespace WinBar
                 else BringToFront(w);
                 return;
             }
-            ShowWindowList(entry, btn);
+            if (!TryPreview(entry, btn)) ShowWindowList(entry, btn);
         }
 
         internal IEnumerable<LaunchSearch.Item> WindowActions(string text)
@@ -1291,6 +1369,7 @@ namespace WinBar
 
         private void ShowWindowList(AppEntry entry, Button btn)
         {
+            WindowsPanel.Width = 300;
             WindowsPanel.Children.Clear();
             foreach (var w in entry.Windows)
             {
@@ -1298,7 +1377,7 @@ namespace WinBar
                 var img = new Image { Source = w.Icon ?? entry.Icon, Width = 16, Height = 16, Margin = new Thickness(0, 0, 10, 0) };
                 DockPanel.SetDock(img, Dock.Left);
                 row.Children.Add(img);
-                row.Children.Add(new TextBlock { Style = (Style)FindResource("Label"), Text = w.Title, TextTrimming = TextTrimming.CharacterEllipsis });
+                row.Children.Add(new TextBlock { Style = (Style)FindResource("Label"), Text = Private ? $"窗口 {WindowsPanel.Children.Count + 1}" : w.Title, TextTrimming = TextTrimming.CharacterEllipsis });
                 var item = new Button { Style = (Style)FindResource("MenuItemButton"), Content = row, HorizontalContentAlignment = HorizontalAlignment.Stretch };
                 item.Click += (s, e) => { WindowsPopup.IsOpen = false; BringToFront(w); };
                 WindowsPanel.Children.Add(item);
@@ -1319,7 +1398,7 @@ namespace WinBar
             menu.Items.Add(new Separator());
             if (entry.LaunchPath != null || entry.Aumid != null)
             {
-                var open = new MenuItem { Header = entry.Windows.Count > 0 ? "打开新窗口" : "打开" };
+                var open = new MenuItem { Header = entry.IsFolder ? "在文件管理器中打开" : entry.Windows.Count > 0 ? "打开新窗口" : "打开" };
                 open.Click += (s, e) => Launch(entry);
                 menu.Items.Add(open);
             }
@@ -1391,7 +1470,7 @@ namespace WinBar
         // Pressing the button that opened a popup closes the popup first (the press is outside it), and the
         // button still gets the click on release, which would open it again. So a click right after the popup
         // went away counts as "it was open": the click closes it. (Closed comes only after the fade, so the
-        // moment IsOpen turns false is what's recorded.)
+        // instant IsOpen turns false is what's recorded.)
         private readonly Dictionary<Popup, long> _popupClosedAt = new();
 
         private void TrackClose(Popup p) =>
@@ -1462,7 +1541,7 @@ namespace WinBar
         private bool TrayMenuOpen()
         {
             if (_trayMenuPid == 0) return false;
-            if (Environment.TickCount64 - _trayMenuAt < 1000) return true;   // the menu may take a moment to appear
+            if (Environment.TickCount64 - _trayMenuAt < 1000) return true;   // the menu may take some time to appear
             bool open = Native.IsWindowVisible(Native.FindWindow("#32768", null));   // a standard Win32 popup menu
             if (!open)
             {

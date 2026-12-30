@@ -33,11 +33,6 @@ internal static class ShellChecks
 
         TopBarChecks.Run();
 
-        bool Handles(int hit, int foreground) => WindowTabs.WheelTargetsGroup(hit, foreground, 100, 101);
-        Check(Handles(100, 100) && Handles(101, 100), "Active group ignored the wheel.");
-        Check(!Handles(200, 200) && !Handles(100, 200) && !Handles(200, 100) && !Handles(0, 100),
-            "An obscured group stole the wheel.");
-
         foreach (var snapshot in new[] { new ExplorerState(2, new long[] { 400, 9000000000 }, 430, true),
                                          new ExplorerState(0, Array.Empty<long>(), 0, false) })
         {

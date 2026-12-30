@@ -14,6 +14,7 @@ internal sealed partial class SettingsWindow
         ClipboardHistory.CancelCapture();
         if (value) { TodoReminder.Silence(); Launchpad.ForgetQuery(); }
         App.TopBar?.PrivacyChanged();
+        ((App)Application.Current).RefreshTypingCat();
         DesktopFences.Refresh();
         Launchpad.GroupsChanged();
         _open?.Reload();
@@ -29,15 +30,21 @@ internal sealed partial class SettingsWindow
             Launchpad.GroupsChanged();
         }
         page.Children.Add(Card(
-            Row("演示隐私保护", "隐藏桌面待办、通知和剪贴板预览，暂停两类历史记录与 WinBar 提醒",
+            Row("演示隐私保护", "隐藏窗口预览、灵动岛、桌面待办、通知和剪贴板，暂停历史记录与 WinBar 提醒",
                 Switch(cfg.PresentationPrivacy, SetPrivacy)),
             Row("勿扰", "暂停 WinBar 待办与同步弹窗，关闭后检查当日提醒", Switch(cfg.Quiet, on =>
             {
                 cfg.Quiet = on;
                 cfg.Save();
                 if (on) TodoReminder.Silence();
+                App.TopBar?.UpdateIslandVisibility();
             })),
-            Row("游戏时勿扰", "跟随游戏快捷键暂停状态", Switch(cfg.QuietGames, on => { cfg.QuietGames = on; cfg.Save(); })),
+            Row("游戏时勿扰", "跟随游戏快捷键暂停状态", Switch(cfg.QuietGames, on =>
+            {
+                cfg.QuietGames = on;
+                cfg.Save();
+                App.TopBar?.UpdateIslandVisibility();
+            })),
             Row("按应用折叠通知", "点应用名称展开或收起通知", Switch(cfg.GroupNotifications, on =>
             {
                 cfg.GroupNotifications = on;
@@ -45,12 +52,31 @@ internal sealed partial class SettingsWindow
                 NotificationFeed.RefreshView();
             }))));
         page.Children.Add(Note("只影响 WinBar。系统通知、其他应用和屏幕共享设置仍由 Windows 管理。"));
+        page.Children.Add(Heading("Codex 统计"));
+        async void ClearQuota()
+        {
+            if (!await CodexQuotaReader.Shared.ClearIndexAsync())
+                MessageBox.Show(this, "未能清除统计索引，请检查数据目录权限。", "WinBar");
+        }
+        page.Children.Add(Card(Row("加速下次读取", "在本机保存数值、时间、文件位置与去重摘要。关闭时删除索引，不保存聊天正文、路径或密钥。",
+            Switch(cfg.CacheQuota, on =>
+            {
+                cfg.CacheQuota = on;
+                cfg.Save();
+                if (!on) ClearQuota();
+            })), Row("本地索引", "清除后仍保留原始会话，启用时会重新生成", Buttons(("清除", ClearQuota)))));
         page.Children.Add(Heading("剪贴板"));
         page.Children.Add(Card(
             Row("暂停记录", "保留已有历史，退出 WinBar 后清空", Switch(cfg.PauseClipboard, on =>
             {
                 cfg.PauseClipboard = on;
                 ClipboardHistory.CancelCapture();
+                cfg.Save();
+            })),
+            Row("记录图片", "仅在内存保留最近 6 张，合计最多 48 MiB。关闭即清空图片", Switch(cfg.ClipboardImages, on =>
+            {
+                cfg.ClipboardImages = on;
+                if (!on) ClipboardHistory.ClearImages();
                 cfg.Save();
             })),
             Row("锁屏后清空记录", "仅清空 WinBar 历史", Switch(cfg.ClearClipboardOnLock, on => { cfg.ClearClipboardOnLock = on; cfg.Save(); })),

@@ -38,24 +38,37 @@ namespace WinBar
     /// <summary>The acrylic pill centered at the top of the screen; auto-hides unless pinned.</summary>
     public partial class TopBar : Window
     {
-        private readonly DispatcherTimer _timer;
-        private readonly DispatcherTimer _imeTimer;
+        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer _imeTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
         private bool _updatingSlider;
-        private string? _ssid;
+        private bool _wifiLinked;
+        private bool? _wifiOn;
         private DateTime _lastNetPoll = DateTime.MinValue;
 
+        private static bool DetailsPrivate => App.Config.PresentationPrivacy || TodoReminder.Locked;
         private readonly EdgeAutoHide _autoHide;
         private int _openMenus;
+        private readonly ContextMenu _hotkeyMenu = new() { Placement = PlacementMode.Bottom };
+        private (MouseButton Button, int Time)? _hotkeyDismissal;
+        private bool _hotkeyRightPressed;
 
-        public TopBar(TopStrip strip)
+        // The view can be laid out on an ordinary WPF host without touching
+        // radios, system services, the user's clipboard or the Explorer shell.
+        internal TopBar(Window strip)
         {
             InitializeComponent();
-            App.KeepOpen(this);
-            SourceInitialized += (s, e) =>
+            VolPopup.CustomPopupPlacementCallback = (popup, target, _) =>
+                [new CustomPopupPlacement(new Point((target.Width - popup.Width) / 2, target.Height + 10), PopupPrimaryAxis.Horizontal)];
+            VolPopup.Opened += (_, _) =>
             {
-                Native.MakeNoActivate(new WindowInteropHelper(this).Handle);
-                Acrylic.Apply(this, Theme.BarTint, round: true, light: !Theme.Dark, noBorder: true);
+                // A click on another button after this belongs to a new gesture,
+                // even if that button's previous popup closed less than 300 ms ago.
+                _closedAt.Clear();
+                VolumeHud.DismissVolume();
             };
+            _hotkeyMenu.PlacementTarget = HotkeyBtn;
+            _hotkeyMenu.AddHandler(Mouse.PreviewMouseDownOutsideCapturedElementEvent,
+                new MouseButtonEventHandler(HotkeyMenu_OutsideDown), handledEventsToo: true);
             var placement = new TopBarPlacement(this, strip, () => Native.GetSystemMetrics(0 /* SM_CXSCREEN */));
 
             // Revealed by resting on the top edge near the middle (not the whole edge: maximized
@@ -63,36 +76,56 @@ namespace WinBar
             _autoHide = new EdgeAutoHide(this, strip, EdgeAutoHide.Edge.Top,
                 shownPos: () => (TopStrip.StripHeight - ActualHeight) / 2,
                 isTrigger: placement.IsTrigger,
-                isBusy: () => _openMenus > 0 || PowerPopup.IsOpen || CcPopup.IsOpen || BatPopup.IsOpen || WpPopup.IsOpen || BtPopup.IsOpen,
+                isBusy: () => _openMenus > 0 || _hotkeyMenu.IsOpen || PowerPopup.IsOpen || VolPopup.IsOpen || CcPopup.IsOpen || BatPopup.IsOpen || WpPopup.IsOpen || BtPopup.IsOpen || IslandPopup.IsOpen,
                 dwellMs: 200);
             SizeChanged += (_, e) => { if (e.HeightChanged) _autoHide.Reposition(); };
-            strip.FullScreenChanged += full => _autoHide.Suppressed = full;
-            foreach (var p in new[] { PowerPopup, CcPopup, BatPopup, WpPopup, BtPopup }) Motion.Attach(p);
-            WallpaperRotation.Changed += () => Dispatcher.BeginInvoke(() => { if (WpPopup.IsOpen) FillWallpapers(); });
-            foreach (var p in new[] { PowerPopup, CcPopup, BatPopup, WpPopup, BtPopup })
-                p.Closed += (s, e) => _closedAt[(Popup)s!] = Environment.TickCount64;
+            InitIsland(strip);
+            foreach (var p in new[] { PowerPopup, CcPopup, BatPopup, WpPopup, BtPopup, IslandPopup })
+                p.Closed += (_, _) =>
+                {
+                    if (!VolPopup.IsOpen) _closedAt[p] = Environment.TickCount64;
+                };
             CcPopup.Closed += (s, e) =>
             {
                 _ccClosedPage = new UIElement[] { CcMain, CcBtPage, CcSoundPage, CcWifiPage, CcClipPage }
                     .FirstOrDefault(p => p.Visibility == Visibility.Visible);
                 ShowCcPage(CcMain, animate: false);
             };
-            PillMenu.Opened += (s, e) => { _openMenus++; TopPinnedItem.IsChecked = Pinned; };
+        }
+
+        public TopBar(TopStrip strip) : this((Window)strip)
+        {
+            App.KeepOpen(this);
+            SourceInitialized += (s, e) =>
+            {
+                Native.MakeNoActivate(new WindowInteropHelper(this).Handle);
+                Acrylic.Apply(this, Theme.BarTint, round: true, light: !Theme.Dark, noBorder: true);
+            };
+            strip.FullScreenChanged += full => { _autoHide.Suppressed = full; UpdateIslandVisibility(); };
+            foreach (var p in new[] { PowerPopup, VolPopup, CcPopup, BatPopup, WpPopup, BtPopup, IslandPopup }) Motion.Attach(p);
+            WallpaperRotation.Changed += () => Dispatcher.BeginInvoke(() => { if (WpPopup.IsOpen) FillWallpapers(); });
+            PillMenu.Opened += (s, e) => { VolPopup.IsOpen = false; _openMenus++; TopPinnedItem.IsChecked = Pinned; };
             PillMenu.Closed += (s, e) => _openMenus--;
 
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _timer.Tick += (s, e) => UpdateAll();
-            _imeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
             _imeTimer.Tick += (s, e) => UpdateIme();
             // Nothing to keep current while the bar is tucked away: the timers run only while it shows.
             IsVisibleChanged += (s, e) =>
             {
                 if (IsVisible) { UpdateAll(); UpdateIme(); _timer.Start(); _imeTimer.Start(); }
-                else { _timer.Stop(); _imeTimer.Stop(); }
+                else { VolPopup.IsOpen = false; _timer.Stop(); _imeTimer.Stop(); }
             };
 
-            NetworkChange.NetworkAddressChanged += (s, e) => Dispatcher.BeginInvoke(() => { _lastNetPoll = DateTime.MinValue; UpdateNetwork(); });
+            NetworkChange.NetworkAddressChanged += AddressChanged;
+            WiFi.PowerChanged += WifiPowerChanged;
+            Closed += (_, _) =>
+            {
+                App.ForegroundChanged -= RefreshImeTarget;
+                NetworkChange.NetworkAddressChanged -= AddressChanged;
+                WiFi.PowerChanged -= WifiPowerChanged;
+            };
             App.ForegroundChanged += CloseAllPopups;
+            App.ForegroundChanged += RefreshImeTarget;
             App.OutsideClick += CloseAllPopups;
             Loaded += (s, e) => { UpdateAll(); UpdateHotkeyState(); };
             CcBtPanel.Back += () => ShowCcPage(CcMain, animate: true);
@@ -104,10 +137,9 @@ namespace WinBar
                 UpdateClipTile();
                 if (CcPopup.IsOpen && CcClipPage.Visibility == Visibility.Visible) ShowClipboard();
             });
-            WiFi.Changed += () => Dispatcher.BeginInvoke(() =>
-            {
-                if (CcPopup.IsOpen && CcWifiPage.Visibility == Visibility.Visible) _ = ShowWifi(rescan: false);
-            });
+            CcWifiPage.Back += () => ShowCcPage(CcMain, animate: true);
+            CcWifiPage.LinkChanged += RefreshNetwork;
+            CcWifiPage.OpenSystem += uri => { CloseAllPopups(); Run(uri); };
             Hotkeys.StateChanged += UpdateHotkeyState;
         }
 
@@ -129,7 +161,7 @@ namespace WinBar
                 HotkeyGlyph.Text = "";   // game controller
                 HotkeyGlyph.Foreground = (Brush)FindResource("Caution");
                 HotkeySlash.Visibility = Visibility.Collapsed;
-                HotkeyBtn.ToolTip = $"检测到游戏 {game}，WinBar 快捷键已自动暂停，离开游戏后恢复\n左键：手动暂停　右键：游戏识别设置";
+                HotkeyBtn.ToolTip = $"检测到游戏 {game}，WinBar 快捷键已自动暂停，离开游戏后恢复\n点击查看游戏识别设置，再次点击收起";
             }
             else
             {
@@ -143,15 +175,47 @@ namespace WinBar
             CcHotkeySub.Text = Hotkeys.ManualPaused ? "已暂停" : Hotkeys.PausedFor is { } g ? "游戏中暂停" : "开启";
         }
 
-        private void HotkeyBtn_Click(object sender, RoutedEventArgs e) => Hotkeys.SetManualPaused(!Hotkeys.ManualPaused);
+        // WPF can dismiss the context menu on press before the button sees
+        // that same press. Match the input event, not a delay after closing.
+        private void HotkeyMenu_OutsideDown(object sender, MouseButtonEventArgs e)
+        {
+            _hotkeyDismissal = (e.ChangedButton, e.Timestamp);
+            _hotkeyRightPressed = false;
+        }
+
+        private void HotkeyBtn_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton is not (MouseButton.Left or MouseButton.Right)) return;
+            bool dismiss = _hotkeyMenu.IsOpen || _hotkeyDismissal == (e.ChangedButton, e.Timestamp);
+            _hotkeyDismissal = null;
+            _hotkeyRightPressed = !dismiss && e.ChangedButton == MouseButton.Right;
+            if (!dismiss) return;
+            e.Handled = true; // Also keep a left press from changing the manual pause.
+            _hotkeyMenu.IsOpen = false;
+        }
+
+        private void HotkeyBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_hotkeyMenu.IsOpen || Hotkeys.PausedFor != null && !Hotkeys.ManualPaused)
+                ToggleHotkeyMenu();
+            else Hotkeys.SetManualPaused(!Hotkeys.ManualPaused);
+        }
 
         private void HotkeyBtn_RightClick(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
-            var menu = new ContextMenu { PlacementTarget = HotkeyBtn, Placement = PlacementMode.Bottom };
-            menu.Opened += (s, a) => _openMenus++;
-            menu.Closed += (s, a) => _openMenus--;
+            // A release alone may be the second half of a menu dismissal.
+            if (!_hotkeyRightPressed) return;
+            _hotkeyRightPressed = false;
+            ToggleHotkeyMenu();
+        }
 
+        private void ToggleHotkeyMenu()
+        {
+            var menu = _hotkeyMenu;
+            if (menu.IsOpen) { menu.IsOpen = false; return; }
+            CloseAllPopups();
+            menu.Items.Clear();
             var pause = new MenuItem { Header = "暂停 WinBar 快捷键", IsCheckable = true, IsChecked = Hotkeys.ManualPaused };
             pause.Click += (s, a) => Hotkeys.SetManualPaused(pause.IsChecked);
             menu.Items.Add(pause);
@@ -189,6 +253,7 @@ namespace WinBar
         public void Start()
         {
             _autoHide.Start(App.Config.TopPinned);
+            ConfigureIsland();
             UpdatePinState();
         }
 
@@ -211,7 +276,7 @@ namespace WinBar
             PinBtn.ToolTip = Pinned ? "已固定：一直显示（点击改为自动隐藏）" : "自动隐藏（点击固定为一直显示）";
         }
 
-        /// <summary>Shown for a moment over a game (Win key).</summary>
+        /// <summary>Shown briefly over a game (Win key).</summary>
         public void Peek() => _autoHide.Peek();
 
         private void Pin_Click(object sender, RoutedEventArgs e) => Pinned = !Pinned;
@@ -219,20 +284,18 @@ namespace WinBar
 
         // A popup with StaysOpen=False closes itself on the mouse press outside it, so clicking the
         // button that opened it would close it and then open it again on release. A popup that
-        // closed a moment ago counts as still open, so that click closes it instead.
+        // closed just now counts as still open, so that click closes it instead.
         private readonly Dictionary<Popup, long> _closedAt = new();
         private UIElement? _ccClosedPage;
         private bool WasOpen(Popup p) =>
             p.IsOpen || (_closedAt.TryGetValue(p, out var t) && Environment.TickCount64 - t < 300);
 
-        private void CloseAllPopups() => PowerPopup.IsOpen = CcPopup.IsOpen = BatPopup.IsOpen = WpPopup.IsOpen = BtPopup.IsOpen = false;
+        private void CloseAllPopups() => _hotkeyMenu.IsOpen = PowerPopup.IsOpen = VolPopup.IsOpen = CcPopup.IsOpen = BatPopup.IsOpen = WpPopup.IsOpen = BtPopup.IsOpen = IslandPopup.IsOpen = false;
 
         private void UpdateAll()
         {
-            UpdateStats();
             UpdateBrightness();
             UpdateMixer();
-            UpdateClock();
             UpdateBattery();
             UpdateVolume();
             UpdateNetwork();
@@ -245,22 +308,25 @@ namespace WinBar
         /// <summary>Opens the control center (or closes it when it is already open on that page).</summary>
         private void OpenCc(UIElement page)
         {
-            bool wasOpen = WasOpen(CcPopup);
+            var anchor = page == CcWifiPage ? WifiBtn : CcBtn;
+            bool wasOpen = WasOpen(CcPopup) && CcPopup.PlacementTarget == anchor;
             var shown = CcPopup.IsOpen ? (page.Visibility == Visibility.Visible ? page : null) : _ccClosedPage;
             if (wasOpen && shown == page) { CcPopup.IsOpen = false; return; }
-            PowerPopup.IsOpen = BatPopup.IsOpen = false;
+            VolPopup.IsOpen = PowerPopup.IsOpen = BatPopup.IsOpen = BtPopup.IsOpen = WpPopup.IsOpen = false;
+            CcPopup.PlacementTarget = anchor;
+            CcWifiPage.ShowBack = anchor == CcBtn;
             ShowCcPage(page, animate: wasOpen);
             UpdateVolume();
             UpdateCcSwitches();
             UpdateBrightness(now: true);
             CcPopup.IsOpen = true;
             if (page == CcSoundPage) { _mixerKeys = ""; UpdateMixer(); }
-            if (page == CcWifiPage) _ = ShowWifi(rescan: true);
             if (page == CcClipPage) ShowClipboard();
         }
 
         private void ShowCcPage(UIElement page, bool animate)
         {
+            if (page != CcClipPage) ClipList.Children.Clear();
             foreach (var p in new UIElement[] { CcMain, CcBtPage, CcSoundPage, CcWifiPage, CcClipPage })
                 p.Visibility = p == page ? Visibility.Visible : Visibility.Collapsed;
             if (animate) Motion.SlideIn(page, forward: page != CcMain);
@@ -385,119 +451,8 @@ namespace WinBar
 
         private void CcBtn_Click(object sender, RoutedEventArgs e) => OpenCc(CcMain);
         private void CcBack_Click(object sender, RoutedEventArgs e) => ShowCcPage(CcMain, animate: true);
-        private async void CcNet_Click(object sender, RoutedEventArgs e)
-        {
-            if (!await WiFi.IsAvailableAsync()) { CcPopup.IsOpen = false; Run("ms-availablenetworks:"); return; }
-            ShowCcPage(CcWifiPage, animate: true);
-            await ShowWifi(rescan: true);
-        }
-
-        #region Wi-Fi
-
-        private bool _wifiBusy;
-
-        /// <summary>Fills the Wi-Fi page: the switch, then the networks in range (the connected one first).</summary>
-        private async System.Threading.Tasks.Task ShowWifi(bool rescan)
-        {
-            bool? on = await WiFi.IsOnAsync();
-            WifiToggle.IsChecked = on == true;
-            WifiToggle.IsEnabled = on != null;
-            if (on != true)
-            {
-                WifiState.Text = on == null ? "Wi-Fi 暂不可用，请稍后刷新" : "Wi-Fi 已关闭";
-                WifiList.Children.Clear();
-                return;
-            }
-            if (_wifiBusy) return;
-            _wifiBusy = true;
-            if (rescan) WifiState.Text = "正在搜索…";
-            try
-            {
-                // What is already known shows at once; the fresh scan replaces it when it is done.
-                if (rescan) RenderWifi(await WiFi.NetworksAsync(rescan: false));
-                RenderWifi(await WiFi.NetworksAsync(rescan));
-                WifiState.Text = "网络";
-            }
-            finally { _wifiBusy = false; }
-        }
-
-        private void RenderWifi(System.Collections.Generic.List<WiFi.Network> nets)
-        {
-            WifiList.Children.Clear();
-            if (nets.Count == 0)
-            {
-                WifiList.Children.Add(new TextBlock { Style = (Style)FindResource("Label"), Text = "附近没有找到网络", Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(4, 2, 0, 2) });
-                return;
-            }
-            foreach (var n in nets)
-            {
-                var row = new DockPanel();
-                if (n.Secured)
-                    row.Children.Add(Dock(new TextBlock { Style = (Style)FindResource("Glyph"), Text = "\uE72E", FontSize = 11, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(6, 0, 2, 0) }, System.Windows.Controls.Dock.Right));
-                var disc = new Grid { Width = 26, Height = 26 };
-                disc.Children.Add(new System.Windows.Shapes.Ellipse { Fill = (Brush)FindResource(n.Connected ? "Accent" : "PinOffBg") });
-                disc.Children.Add(new TextBlock
-                {
-                    Style = (Style)FindResource("Glyph"), FontSize = 12,
-                    Text = n.Bars >= 4 ? "\uE701" : n.Bars == 3 ? "\uE874" : n.Bars == 2 ? "\uE873" : "\uE872",
-                    Foreground = (Brush)FindResource(n.Connected ? "OnAccent" : "Fg"),
-                });
-                row.Children.Add(Dock(disc, System.Windows.Controls.Dock.Left));
-                row.Children.Add(new TextBlock
-                {
-                    Style = (Style)FindResource(n.Connected ? "LabelStrong" : "Label"), Text = n.Ssid, Margin = new Thickness(10, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                });
-                var btn = new Button { Style = (Style)FindResource("CcRow"), Content = row, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 1, 0, 1) };
-                btn.ToolTip = n.Connected ? "已连接（右键断开）" : n.Secured ? "连接（需要已保存的密码）" : "连接";
-                btn.Click += async (s, e) => { if (!n.Connected) await JoinWifi(n); };
-                btn.MouseRightButtonUp += async (s, e) =>
-                {
-                    if (!n.Connected) return;
-                    e.Handled = true;
-                    WiFi.Disconnect();
-                    await System.Threading.Tasks.Task.Delay(500);
-                    await ShowWifi(rescan: false);
-                };
-                WifiList.Children.Add(btn);
-            }
-        }
-
-        private static UIElement Dock(UIElement el, System.Windows.Controls.Dock side) { DockPanel.SetDock(el, side); return el; }
-
-        private async System.Threading.Tasks.Task JoinWifi(WiFi.Network n)
-        {
-            WifiState.Text = "正在连接 " + n.Ssid + "…";
-            if (await WiFi.ConnectAsync(n))
-            {
-                _lastNetPoll = DateTime.MinValue;
-                UpdateNetwork();
-                await ShowWifi(rescan: false);
-                return;
-            }
-            if (n.Secured)
-            {
-                // A password is needed: Windows' own list asks for it.
-                WifiState.Text = "需要密码";
-                CcPopup.IsOpen = false;
-                Run("ms-availablenetworks:");
-                return;
-            }
-            WifiState.Text = "连不上 " + n.Ssid;
-        }
-
-        private async void WifiToggle_Click(object sender, RoutedEventArgs e)
-        {
-            await WiFi.SetAsync(WifiToggle.IsChecked == true);
-            await System.Threading.Tasks.Task.Delay(800);
-            await ShowWifi(rescan: true);
-        }
-
-        private async void WifiRescan_Click(object sender, RoutedEventArgs e) => await ShowWifi(rescan: true);
-        private void WifiSystemList_Click(object sender, RoutedEventArgs e) { CcPopup.IsOpen = false; Run("ms-availablenetworks:"); }
-        private void WifiSettings_Click(object sender, RoutedEventArgs e) { CcPopup.IsOpen = false; Run("ms-settings:network-wifi"); }
-
-        #endregion
+        private void WifiBtn_Click(object sender, RoutedEventArgs e) => OpenCc(CcWifiPage);
+        private void CcNet_Click(object sender, RoutedEventArgs e) => ShowCcPage(CcWifiPage, animate: true);
 
         #region Clipboard history
 
@@ -509,45 +464,62 @@ namespace WinBar
 
         internal void PrivacyChanged()
         {
+            SideBar.Instance?.DismissDockDetails();
             CloseAllPopups();
+            ConfigureIsland();
+            SettingsWindow.RefreshTasksPrivacy();
+            if (DetailsPrivate) CcNetSub.Text = "已隐藏";
+            RefreshNetwork();
             ClipList.Children.Clear();
             UpdateClipTile();
         }
 
         private void UpdateClipTile() =>
-            CcClipSub.Text = App.Config.PresentationPrivacy ? "已隐藏" : ClipboardHistory.LastCopyTooLarge ? "文字过长，未记入历史"
-                : ClipboardHistory.Items.Count > 0 ? ClipboardHistory.Preview(ClipboardHistory.Items[0], 40) : "还没有复制过文字";
+            CcClipSub.Text = App.Config.PresentationPrivacy || TodoReminder.Locked ? "已隐藏" :
+                ClipboardHistory.LastCopyTooLarge ? "文字过长，未记入历史" :
+                ClipboardHistory.ImageTooLarge ? "图片过大或格式不支持" :
+                ClipboardHistory.Timeline.FirstOrDefault()?.Summary ?? "暂无记录";
 
         private void ShowClipboard()
         {
             ClipList.Children.Clear();
-            if (App.Config.PresentationPrivacy)
+            if (App.Config.PresentationPrivacy || TodoReminder.Locked)
             {
-                ClipList.Children.Add(new TextBlock { Text = "演示隐私保护中", Foreground = (Brush)FindResource("FgDim") });
+                ClipList.Children.Add(new TextBlock { Text = "隐私保护中", Foreground = (Brush)FindResource("FgDim") });
                 return;
             }
-            if (ClipboardHistory.LastCopyTooLarge)
-                ClipList.Children.Add(new TextBlock { Style = (Style)FindResource("Label"), Text = "上次复制的文字超过 50 万字符，未记入历史。", TextWrapping = TextWrapping.Wrap, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(4) });
-            else if (ClipboardHistory.Items.Count == 0)
-            {
-                ClipList.Children.Add(new TextBlock { Style = (Style)FindResource("Label"), Text = "还没有复制过文字", Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(4, 2, 0, 2) });
-                return;
-            }
-            foreach (var text in ClipboardHistory.Items.ToList())
+            string? hint = ClipboardHistory.LastCopyTooLarge ? "文字超过 50 万字符，未记入历史。" :
+                ClipboardHistory.ImageTooLarge ? "图片过大或格式不支持，未记入历史。" :
+                ClipboardHistory.Timeline.Count == 0 ? "暂无记录" : null;
+            if (hint != null)
+                ClipList.Children.Add(new TextBlock { Style = (Style)FindResource("Label"), Text = hint, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(4) });
+            foreach (var entry in ClipboardHistory.Timeline)
             {
                 var label = new TextBlock
                 {
-                    Style = (Style)FindResource("Label"), Text = ClipboardHistory.Preview(text, 120), TextWrapping = TextWrapping.Wrap,
-                    MaxHeight = 36, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
+                    Style = (Style)FindResource("Label"), Text = entry.Text is { } text ? ClipboardHistory.Preview(text, 120) : entry.Summary,
+                    TextWrapping = TextWrapping.Wrap, MaxHeight = 36, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center
                 };
-                var btn = new Button { Style = (Style)FindResource("CcRow"), Content = label, Margin = new Thickness(0, 1, 0, 1), Padding = new Thickness(6, 5, 6, 5) };
-                btn.ToolTip = text.Length > 600 ? text[..600] + "…" : text;
-                btn.Click += (s, e) =>
+                var row = new DockPanel();
+                if (entry.Image is { } image)
+                    row.Children.Add(new Border
+                    {
+                        Width = 64, Height = 44, CornerRadius = new CornerRadius(7), Background = (Brush)FindResource("PinOffBg"),
+                        Margin = new Thickness(0, 0, 10, 0), Child = new Image { Source = image.Preview, Stretch = Stretch.Uniform }
+                    });
+                row.Children.Add(label);
+                var btn = new Button { Style = (Style)FindResource("CcRow"), Content = row, Margin = new Thickness(0, 1, 0, 1), Padding = new Thickness(6, 5, 6, 5) };
+                btn.ToolTip = entry.Text is { Length: > 600 } t ? t[..600] + "…" : entry.Text ?? entry.Summary;
+                btn.Click += async (s, e) =>
                 {
-                    ClipboardHistory.Use(text);
-                    CcPopup.IsOpen = false;
+                    btn.IsEnabled = false;
+                    bool ok = await ClipboardHistory.Use(entry);
+                    if (btn.Parent != ClipList) return;
+                    if (ok) CcPopup.IsOpen = false;
+                    else { btn.IsEnabled = true; label.Text = "剪贴板已变化或被占用，请重试"; }
                 };
-                btn.MouseRightButtonUp += (s, e) => { e.Handled = true; ClipboardHistory.Remove(text); };
+                btn.MouseRightButtonUp += (s, e) => { e.Handled = true; ClipboardHistory.Remove(entry); };
                 ClipList.Children.Add(btn);
             }
         }
@@ -573,6 +545,12 @@ namespace WinBar
 
         private void CcHotkeys_Click(object sender, RoutedEventArgs e) => Hotkeys.SetManualPaused(!Hotkeys.ManualPaused);
 
+        private void CcCatSwitch_Click(object sender, RoutedEventArgs e)
+        {
+            SettingsWindow.SetTypingCat(CcCatSwitch.IsChecked == true);
+            UpdateCcSwitches();
+        }
+
         /// <summary>A round switch of the control center: blue with a white symbol when on.</summary>
         private void ShowDisc(System.Windows.Shapes.Ellipse disc, TextBlock glyph, bool on, string onBrush = "Accent")
         {
@@ -582,6 +560,13 @@ namespace WinBar
 
         private void UpdateCcSwitches()
         {
+            CcCatTile.Visibility = App.Config.ShowTypingCat ? Visibility.Visible : Visibility.Collapsed;
+            CcCatSwitch.IsChecked = App.Config.ShowTypingCat;
+            CcCatSwitch.IsEnabled = !App.SafeMode;
+            CcCatSub.Text = App.SafeMode ? "安全模式下暂停显示"
+                : App.Config.PresentationPrivacy ? "演示保护中"
+                : App.Config.ShowTypingCat ? App.Config.TypingCatOnLeft ? "左下角" : "右下角"
+                : "跟着你敲键盘";
             bool known = Native.GetSystemPowerStatus(out var ps);
             bool saver = known && ps.SystemStatusFlag == 1;
             ShowDisc(CcSaverDisc, CcSaverGlyph, saver, "Warning");
@@ -596,28 +581,6 @@ namespace WinBar
             catch (Exception ex) { Config.Log("Run failed: " + target + " " + ex.Message); }
         }
 
-        #region CPU / memory / network speed
-
-        private readonly SystemStats _stats = new();
-
-        private void UpdateStats()
-        {
-            _stats.Sample();
-            CpuText.Text = _stats.Cpu + "%";
-            MemText.Text = _stats.Memory + "%";
-            UpText.Text = "↑ " + SystemStats.Speed(_stats.Up);
-            DownText.Text = "↓ " + SystemStats.Speed(_stats.Down);
-            var hot = (Brush)FindResource("Warning");
-            CpuText.Foreground = _stats.Cpu >= 85 ? hot : (Brush)FindResource("Fg");
-            MemText.Foreground = _stats.Memory >= 90 ? hot : (Brush)FindResource("Fg");
-            StatsBtn.ToolTip = $"CPU {_stats.Cpu}%\n内存 {_stats.UsedGb:0.0} / {_stats.TotalGb:0.0} GB（{_stats.Memory}%）\n"
-                             + $"上传 {SystemStats.Speed(_stats.Up)}　下载 {SystemStats.Speed(_stats.Down)}\n点击打开任务管理器";
-        }
-
-        private void StatsBtn_Click(object sender, RoutedEventArgs e) => Run("taskmgr.exe");
-
-        #endregion
-
         #region Brightness
 
         private bool _briBusy, _updatingBri;
@@ -631,19 +594,21 @@ namespace WinBar
             if (BriSlider.IsMouseCaptureWithin) return;
             _lastBriPoll = DateTime.Now;
             _briBusy = true;
+            long sampledAt = Environment.TickCount64;
             Brightness.GetAsync().ContinueWith(t => Dispatcher.BeginInvoke(() =>
             {
                 _briBusy = false;
                 if (t.IsFaulted || BriSlider.IsMouseCaptureWithin) return;
-                ShowBrightness(t.Result);
+                ShowBrightness(t.Result, sampledAt);
             }));
         }
 
-        private void ShowBrightness(int? value)
+        private void ShowBrightness(int? value, long sampledAt = long.MaxValue)
         {
             _bri = value;
             CcDisplay.Visibility = value == null ? Visibility.Collapsed : Visibility.Visible;
             if (value is not int v) return;
+            VolumeHud.Observe(VolumeHud.Kind.Brightness, v, sampledAt: sampledAt);
             BriPopupText.Text = v.ToString();
             _updatingBri = true;
             BriSlider.Value = v;
@@ -706,25 +671,9 @@ namespace WinBar
 
         #endregion
 
-        #region Clock
-
-        private static readonly string[] WeekDays = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
-
-        private void UpdateClock()
-        {
-            var now = DateTime.Now;
-            TimeText.Text = now.ToString("HH:mm");
-            DateText.Text = $"{now.Month}月{now.Day}日 {WeekDays[(int)now.DayOfWeek]}";
-        }
-
-        // Win+N opens the notification center with the calendar.
-        private void ClockBtn_Click(object sender, RoutedEventArgs e) => Native.SendKeys(0x5B, (byte)'N');
-
-        #endregion
-
         #region Power
 
-        private void PowerBtn_Click(object sender, RoutedEventArgs e) { CcPopup.IsOpen = BatPopup.IsOpen = false; PowerPopup.IsOpen = !WasOpen(PowerPopup); }
+        private void PowerBtn_Click(object sender, RoutedEventArgs e) { VolPopup.IsOpen = CcPopup.IsOpen = BatPopup.IsOpen = false; PowerPopup.IsOpen = !WasOpen(PowerPopup); }
         private void Lock_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; Native.LockWorkStation(); }
         private void SignOut_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; Run("shutdown.exe", "/l"); }
         private void Sleep_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; Native.SetSuspendState(false, false, false); }
@@ -746,37 +695,70 @@ namespace WinBar
 
         private bool _netBusy;
 
+        private void AddressChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshNetwork();
+            CcWifiPage.NetworkChanged();
+        });
+
+        private void WifiPowerChanged() => Dispatcher.BeginInvoke(RefreshNetwork);
+
+        private void RefreshNetwork()
+        {
+            NetworkHistory.InvalidateAdapters();
+            _lastNetPoll = DateTime.MinValue;
+            if (IsVisible) UpdateNetwork();
+        }
+
+        private async void ReadWifiPower()
+        {
+            _wifiOn = await WiFi.IsOnAsync();
+            UpdateWifiIcon();
+        }
+
+        private void UpdateWifiIcon()
+        {
+            bool off = _wifiOn == false;
+            WifiGlyph.Foreground = (Brush)FindResource(off || !_wifiLinked ? "FgDim" : "Fg");
+            WifiSlash.Visibility = off ? Visibility.Visible : Visibility.Collapsed;
+            WifiBtn.ToolTip = off ? "Wi-Fi（已关闭）" : _wifiLinked ? "Wi-Fi（已连接）"
+                : _wifiOn == true ? "Wi-Fi（未连接）" : "Wi-Fi 网络";
+        }
+
         /// <summary>
         /// Enumerating virtual and physical adapters can take tens of milliseconds, so it runs on
         /// a background thread, at most every 15 s (a network change asks again at once).
         /// </summary>
         private void UpdateNetwork()
         {
-            if (_netBusy || (DateTime.Now - _lastNetPoll).TotalSeconds < 15) return;
+            if (TodoReminder.Locked || _netBusy || (DateTime.Now - _lastNetPoll).TotalSeconds < 15) return;
             _lastNetPoll = DateTime.Now;
             _netBusy = true;
+            ReadWifiPower();
+            bool showName = !DetailsPrivate;
             Task.Run(async () =>
             {
                 NetworkInterface? active = null;
+                bool linked = false;
                 try
                 {
-                    active = NetworkInterface.GetAllNetworkInterfaces()
-                        .Where(n => n.OperationalStatus == OperationalStatus.Up
-                                 && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
-                                 && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel
-                                 && !IsVirtualAdapter(n.Description)
-                                 && n.GetIPProperties().GatewayAddresses.Any(g => !g.Address.Equals(System.Net.IPAddress.Any)))
+                    var interfaces = NetworkHistory.RecentAdapters();
+                    linked = interfaces.Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211);
+                    active = interfaces
+                        .Where(n => n.GetIPProperties().GatewayAddresses.Any(g => !g.Address.Equals(System.Net.IPAddress.Any)))
                         .OrderBy(n => n.NetworkInterfaceType == NetworkInterfaceType.Ethernet ? 0 : 1)
                         .FirstOrDefault();
                 }
                 catch { }
                 bool wifi = active?.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
-                return (Found: active != null, Wifi: wifi, Name: active?.Name ?? "", Ssid: wifi ? await QuerySsidAsync().ConfigureAwait(false) : null);
+                return (Found: active != null, Wifi: wifi, Name: active?.Name ?? "", Ssid: wifi && showName ? await QuerySsidAsync().ConfigureAwait(false) : null, Linked: linked);
             }).ContinueWith(t => Dispatcher.BeginInvoke(() =>
             {
                 _netBusy = false;
                 if (t.IsFaulted) return;
-                var (found, wifi, name, ssid) = t.Result;
+                var (found, wifi, name, ssid, linked) = t.Result;
+                _wifiLinked = linked;
+                UpdateWifiIcon();
                 if (!found)
                 {
                     ShowDisc(CcNetDisc, CcNetGlyph, false);
@@ -785,20 +767,11 @@ namespace WinBar
                     CcNetSub.Text = "未连接";
                     return;
                 }
-                _ssid = ssid;
                 ShowDisc(CcNetDisc, CcNetGlyph, true);
                 CcNetGlyph.Text = wifi ? "" : "";
                 CcNetTitle.Text = wifi ? "Wi-Fi" : "以太网";
-                CcNetSub.Text = wifi ? _ssid ?? name : name;
+                CcNetSub.Text = DetailsPrivate ? "已连接" : wifi ? ssid ?? name : name;
             }));
-        }
-
-        // Select the physical network rather than virtual adapters and tunnels.
-        internal static bool IsVirtualAdapter(string description)
-        {
-            string d = description.ToLowerInvariant();
-            return new[] { "virtual", "hyper-v", "tunnel", "tap-", "wintun", "wireguard", "vmware", "virtualbox", "meta", "tun adapter", "loopback" }
-                .Any(d.Contains);
         }
 
         private static async Task<string?> QuerySsidAsync()
@@ -828,29 +801,60 @@ namespace WinBar
         private static string VolumeGlyph(int vol, bool muted) =>
             muted || vol == 0 ? "" : vol < 34 ? "" : vol < 67 ? "" : "";
 
+        // Both volume controls use one output and the same guarded readback.
+        internal sealed record SpeakerControls(Func<(int volume, bool muted)?> Read, Action<int> SetVolume, Action<bool> SetMute);
+        internal SpeakerControls Speakers { get; init; } = new(AudioController.Get, AudioController.SetVolume, AudioController.SetMute);
+
         private void UpdateVolume()
         {
-            var v = AudioController.Get();
-            if (v == null)
-            {
-                VolGlyph.Text = "";
-                VolText.Text = "";
-                return;
-            }
-            var (vol, muted) = v.Value;
-            VolGlyph.Text = VolumeGlyph(vol, muted);
-            MuteGlyph.Text = VolGlyph.Text;
-            VolText.Text = muted ? "静音" : vol.ToString();
-            VolPopupText.Text = vol.ToString();
-            if (!VolSlider.IsMouseCaptureWithin)
-            {
-                _updatingSlider = true;
-                VolSlider.Value = vol;
-                _updatingSlider = false;
-            }
+            var state = Speakers.Read();
+            if (state is { } v) VolumeHud.Observe(VolumeHud.Kind.Volume, v.volume, v.muted);
+            DisplayVolume(state);
         }
 
-        private void VolBtn_Click(object sender, RoutedEventArgs e) => OpenCc(CcMain);
+        internal void DisplayVolume((int volume, bool muted)? state)
+        {
+            bool available = state.HasValue;
+            VolMute.IsEnabled = MuteBtn.IsEnabled = VolSlider.IsEnabled = available;
+            VolAdjust.Visibility = VolPercent.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            VolUnavailable.Visibility = available ? Visibility.Collapsed : Visibility.Visible;
+            var (vol, muted) = state ?? (0, true);
+            VolMuteGlyph.Text = MuteGlyph.Text = VolGlyph.Text = VolumeGlyph(vol, muted);
+            VolText.Text = !available ? "" : muted ? "静音" : vol.ToString();
+            VolPopupText.Text = available ? vol.ToString() : "—";
+            VolPercent.Text = muted ? "静音" : $"{vol}%";
+            VolMute.ToolTip = MuteBtn.ToolTip = muted && available ? "取消静音" : "静音";
+            VolAdjust.Opacity = muted ? 0.5 : 1;
+            _updatingSlider = true;
+            try
+            {
+                if (!VolSlider.IsMouseCaptureWithin) VolSlider.Value = vol;
+                if (!VolAdjust.IsMouseCaptureWithin) VolAdjust.Value = vol;
+            }
+            finally { _updatingSlider = false; }
+        }
+
+        // Let the button see the panel's original state until Click. No input
+        // capture, timestamp matching, or cooldown between independent clicks.
+        private void VolBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (VolPopup.IsOpen) { VolPopup.IsOpen = false; return; }
+            CloseAllPopups();
+            UpdateVolume();
+            VolPopup.IsOpen = true;
+        }
+
+        // App already dismisses popups on clicks outside WinBar. For its own
+        // windows keep the button and the card (including the slider) active.
+        internal void DismissVolumeOutside(IntPtr hit, Native.POINT cursor)
+        {
+            if (!VolPopup.IsOpen) return;
+            bool Inside(FrameworkElement element) =>
+                element.IsVisible && PresentationSource.FromVisual(element) is HwndSource source &&
+                source.Handle == hit && new Rect(element.RenderSize).Contains(
+                    element.PointFromScreen(new Point(cursor.X, cursor.Y)));
+            if (!Inside(VolBtn) && !Inside(VolCard)) VolPopup.IsOpen = false;
+        }
 
         #region Microphone and per-program volumes
 
@@ -957,24 +961,23 @@ namespace WinBar
 
         private void VolBtn_MouseWheel(object sender, MouseWheelEventArgs e)
         {
-            var v = AudioController.Get();
-            if (v == null) return;
-            AudioController.SetVolume(v.Value.volume + (e.Delta > 0 ? 2 : -2));
+            e.Handled = true;
+            if (e.Delta == 0 || Speakers.Read() is not { } v) return;
+            Speakers.SetVolume(Math.Clamp(v.volume + (e.Delta > 0 ? 2 : -2), 0, 100));
             UpdateVolume();
         }
 
         private void VolSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (_updatingSlider) return;
-            AudioController.SetVolume((int)Math.Round(e.NewValue));
+            Speakers.SetVolume((int)Math.Round(e.NewValue));
             UpdateVolume();
         }
 
         private void Mute_Click(object sender, RoutedEventArgs e)
         {
-            var v = AudioController.Get();
-            if (v == null) return;
-            AudioController.SetMute(!v.Value.muted);
+            if (Speakers.Read() is not { } v) return;
+            Speakers.SetMute(!v.muted);
             UpdateVolume();
         }
 
@@ -987,11 +990,12 @@ namespace WinBar
         private void UpdateBattery()
         {
             if (!Native.GetSystemPowerStatus(out var ps)) return;
-            bool noBattery = (ps.BatteryFlag & 128) != 0 || ps.BatteryLifePercent == 255;
-            bool charging = ps.ACLineStatus == 1;
+            bool noBattery = !PowerActivity.HasBattery(ps);
+            bool plugged = ps.ACLineStatus == 1;
+            bool charging = PowerActivity.Charging(ps);
             bool saver = ps.SystemStatusFlag == 1;
             int pct = noBattery ? 100 : ps.BatteryLifePercent;
-            bool low = !noBattery && pct <= 20 && !charging;
+            bool low = !noBattery && pct <= 20 && !plugged;
 
             BatText.Text = noBattery ? "电源" : pct + "%";
             BatFill.Width = Math.Max(2, 19.6 * pct / 100.0);
@@ -1003,8 +1007,9 @@ namespace WinBar
             BatText.Foreground = (Brush)FindResource(low ? "Danger" : "Fg");
 
             string status;
-            if (noBattery) status = "未检测到电池，使用外接电源";
-            else if (charging) status = pct >= 100 ? "已接通电源，已充满" : "正在充电";
+            if (noBattery) status = ps.BatteryFlag != 255 && (ps.BatteryFlag & 128) != 0 ? "未检测到电池" : "暂时无法读取电量";
+            else if (plugged) status = pct >= 100 ? "已接通电源，已充满" : charging ? "正在充电" : "已接通电源，未充电";
+            else if (ps.ACLineStatus != 0) status = "电源状态未知";
             else if (ps.BatteryLifeTime > 0) status = $"使用电池，剩余约 {ps.BatteryLifeTime / 3600} 小时 {ps.BatteryLifeTime % 3600 / 60} 分钟";
             else status = "使用电池";
             BatBig.Text = noBattery ? "AC" : pct + "%";
@@ -1023,7 +1028,7 @@ namespace WinBar
 
         private void BatBtn_Click(object sender, RoutedEventArgs e)
         {
-            CcPopup.IsOpen = PowerPopup.IsOpen = false;
+            VolPopup.IsOpen = CcPopup.IsOpen = PowerPopup.IsOpen = false;
             BatPopup.IsOpen = !WasOpen(BatPopup);
             UpdateBattery();
         }
@@ -1051,37 +1056,64 @@ namespace WinBar
             return fg == IntPtr.Zero || Native.IsOwnWindow(fg) ? App.LastForeground : fg;
         }
 
-        private void UpdateIme()
+        private bool _imeReading;
+        private int _imeGeneration;
+        private void RefreshImeTarget()
         {
+            _imeGeneration++;
+            if (IsVisible) UpdateIme();
+        }
+
+        private async void UpdateIme()
+        {
+            if (_imeReading || !IsVisible || TodoReminder.Locked || App.Exiting) return;
             var hwnd = ImeTarget();
             if (hwnd == IntPtr.Zero) return;
             uint tid = Native.GetWindowThreadProcessId(hwnd, out _);
             int lang = (int)(Native.GetKeyboardLayout(tid).ToInt64() & 0xFFFF);
-            string text;
-            if (lang == 0x0804 || lang == 0x0404)
+            int generation = _imeGeneration;
+            if (lang is 0x0804 or 0x0404)
             {
-                // The IME window belongs to the app in front: a plain SendMessage would freeze this bar
-                // (and every animation of WinBar) for as long as that app is busy.
-                var imeWnd = Native.ImmGetDefaultIMEWnd(hwnd);
-                if (!Native.TrySend(imeWnd, Native.WM_IME_CONTROL, (IntPtr)Native.IMC_GETOPENSTATUS, out var open) ||
-                    !Native.TrySend(imeWnd, Native.WM_IME_CONTROL, (IntPtr)Native.IMC_GETCONVERSIONMODE, out var mode)) return;
-                text = open != IntPtr.Zero && ((int)mode & 1) != 0 ? "中" : "英";
+                // Foreign windows may hang. A single in-flight query bounds work and
+                // discards stale replies after a focus change or a manual toggle.
+                _imeReading = true;
+                try
+                {
+                    var text = await Task.Run(() =>
+                    {
+                        var ime = Native.ImmGetDefaultIMEWnd(hwnd);
+                        if (ime == IntPtr.Zero ||
+                            !Native.TrySend(ime, Native.WM_IME_CONTROL, (IntPtr)Native.IMC_GETOPENSTATUS, out var open) ||
+                            !Native.TrySend(ime, Native.WM_IME_CONTROL, (IntPtr)Native.IMC_GETCONVERSIONMODE, out var mode)) return null;
+                        return open != IntPtr.Zero && ((int)mode & 1) != 0 ? "中" : "英";
+                    });
+                    if (text != null && generation == _imeGeneration && IsVisible && hwnd == ImeTarget()) ImeText.Text = text;
+                }
+                finally { _imeReading = false; }
             }
             else
             {
-                try { text = new System.Globalization.CultureInfo(lang).TwoLetterISOLanguageName.ToUpperInvariant(); }
-                catch { text = "EN"; }
+                try { ImeText.Text = System.Globalization.CultureInfo.GetCultureInfo(lang).TwoLetterISOLanguageName.ToUpperInvariant(); }
+                catch (System.Globalization.CultureNotFoundException) { ImeText.Text = "EN"; }
             }
-            ImeText.Text = text;
         }
 
-        private void ImeBtn_Click(object sender, RoutedEventArgs e)
+        private async void ImeBtn_Click(object sender, RoutedEventArgs e)
         {
             var hwnd = ImeTarget();
-            var imeWnd = Native.ImmGetDefaultIMEWnd(hwnd);
-            if (!Native.TrySend(imeWnd, Native.WM_IME_CONTROL, (IntPtr)Native.IMC_GETCONVERSIONMODE, out var mode)) return;
-            Native.TrySend(imeWnd, Native.WM_IME_CONTROL, (IntPtr)Native.IMC_SETCONVERSIONMODE, out _, (IntPtr)((int)mode ^ 1));
-            UpdateIme();
+            if (hwnd == IntPtr.Zero || !ImeBtn.IsEnabled) return;
+            ImeBtn.IsEnabled = false;
+            _imeGeneration++;
+            try
+            {
+                var ime = Native.ImmGetDefaultIMEWnd(hwnd);
+                var mode = await Task.Run(() => Native.TrySend(ime, Native.WM_IME_CONTROL,
+                    (IntPtr)Native.IMC_GETCONVERSIONMODE, out var value) ? (IntPtr?)value : null);
+                if (mode == null || ImeTarget() != hwnd || TodoReminder.Locked || App.Exiting) return;
+                await Task.Run(() => Native.TrySend(ime, Native.WM_IME_CONTROL,
+                    (IntPtr)Native.IMC_SETCONVERSIONMODE, out _, (IntPtr)((int)mode.Value ^ 1)));
+            }
+            finally { ImeBtn.IsEnabled = true; RefreshImeTarget(); }
         }
 
         // Win+Space cycles input methods.

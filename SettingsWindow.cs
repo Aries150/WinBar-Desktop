@@ -69,6 +69,7 @@ namespace WinBar
 
             _sections["通用"] = ("", General);
             _sections["Dock 与顶栏"] = ("", DockAndBar);
+            _sections["任务中心"] = ("\uE8FD", TasksPage);
             _sections["桌面"] = ("", Desktop);
             _sections["Google 日历"] = ("\uE787", CalendarSettings);
             GoogleAgenda.Changed += CalendarChanged;
@@ -267,21 +268,44 @@ namespace WinBar
             _ = LoadAutostart(autostart);
             page.Children.Add(Card(
                 Row("外观", "浅色和深色切换后 WinBar 会重启一次", look),
-                Row("音量和亮度提示", "按音量、亮度键时，提示显示在屏幕右上角（像 macOS），不挡 Dock；关掉则用 Windows 自带的", Switch(App.Config.OwnVolumeHud, on =>
+                Row("音量和亮度提示", "在右上角显示音量、静音和屏幕亮度。游戏模式下也生效，关闭后使用系统提示", Switch(App.Config.OwnVolumeHud, on =>
                 {
                     App.Config.OwnVolumeHud = on;
                     App.Config.Save();
                     if (on) VolumeHud.Start(); else VolumeHud.Stop();
                 })),
                 Row("开机自启动", Autostart.IsInstalled ? null : "只有安装在 " + Config.InstallDir + " 的 WinBar 能设置", autostart)));
-            page.Children.Add(Card(
-                Row("窗口标签", "按住 Shift 把窗口拖到另一个窗口的标题栏上，合并成标签", Switch(App.Config.WindowTabs, on =>
-                {
-                    App.Config.WindowTabs = on;
-                    App.Config.Save();
-                    if (on && !App.SafeMode) WindowTabs.Start(); else WindowTabs.Stop();
-                }))));
             page.Children.Add(Note("Ctrl+空格打开启动台。输入 > 运行命令，@ 切换窗口，= 计算，+ 添加本地待办。文件搜索支持 D: 限定盘符、--fold 文件夹和 --doc 文档。"));
+            if (!App.Config.PresentationPrivacy && !TodoReminder.Locked)
+            {
+                var commands = App.Config.FolderCommands;
+                var alias = new TextBox { Width = 148, Style = TextBoxStyle(), Tag = "如  毕设" };
+                void Pick()
+                {
+                    string key = alias.Text.Trim();
+                    if (key.Length is 0 or > 30 || commands.Keys.Any(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)))
+                    { MessageBox.Show(this, "请输入不重复的名称，最多 30 个字。", "WinBar"); return; }
+                    var picker = new Microsoft.Win32.OpenFolderDialog { Title = "选择命令打开的本地目录", AddToRecent = false };
+                    if (picker.ShowDialog(this) != true || TodoReminder.Locked || App.Config.PresentationPrivacy) return;
+                    if (QuickActions.NavigationPath(picker.FolderName) is not { } folder)
+                    { MessageBox.Show(this, "请选择本地盘符下的目录。", "WinBar"); return; }
+                    commands.Add(key, folder);
+                    App.Config.Save();
+                    Reload();
+                }
+                page.Children.Add(Heading("启动台快捷目录"));
+                var editor = new StackPanel { Orientation = Orientation.Horizontal };
+                editor.Children.Add(alias);
+                editor.Children.Add(Buttons(("选目录", commands.Count < 32 ? Pick : null)));
+                page.Children.Add(Card(Row("输入名称", "例如在启动台输入 >毕设 直达项目目录", editor)));
+                if (commands.Count > 0) page.Children.Add(Card(commands.Select(pair =>
+                    Row(">" + pair.Key, pair.Value, Buttons(("移除", () =>
+                    {
+                        commands.Remove(pair.Key);
+                        App.Config.Save();
+                        Reload();
+                    })))).ToArray()));
+            }
             return page;
         }
 
@@ -319,6 +343,13 @@ namespace WinBar
                     App.Config.Save();
                     ((App)Application.Current).Restart();
                 })),
+                Row("文件夹堆栈", "把目录拖到 Dock 也能固定，点击展开最近修改的项目", Buttons(("选择文件夹…", () => SideBar.Instance?.PinFolder(this)))),
+                Row("窗口预览", "悬停查看，滚轮切换同一应用的窗口。中键点击预览可关闭该窗口", Switch(App.Config.DockPreviews, on =>
+                {
+                    App.Config.DockPreviews = on;
+                    if (!on) SideBar.Instance?.ClosePreview();
+                    App.Config.Save();
+                })),
                 Row("一直显示 Dock", "关闭时 Dock 自动隐藏，鼠标靠近屏幕边缘时出现", Switch(App.Config.DockPinned, on =>
                 {
                     if (SideBar.Instance is { } dock) dock.Pinned = on;
@@ -330,7 +361,8 @@ namespace WinBar
                     if (App.TopBar is { } bar) bar.Pinned = on;
                     else { App.Config.TopPinned = on; App.Config.Save(); }
                 }))));
-            page.Children.Add(Note("全屏程序（游戏、视频）在前台时，Dock 和顶栏会让开；在屏幕边缘单击可以叫出来。玩游戏时按 Win 键也会显示一下。"));
+            page.Children.Add(Note("全屏程序（游戏、视频）在前台时，Dock 和顶栏会让开。在屏幕边缘单击可以叫出来，玩游戏时按 Win 键也会显示一下。"));
+            AddIslandSettings(page);
             return page;
         }
 
@@ -352,6 +384,7 @@ namespace WinBar
                 })),
                 Row("隐藏桌面图标", App.Config.DesktopFences ? "开着桌面文件夹时，系统的桌面图标总是隐藏" : null, hide)));
             page.Children.Add(Note("分组的增删改名在应用库（Ctrl+空格）的标签上右键；桌面上的文件夹可以拖动、拖边缘调大小、点标题收起。"));
+            if (App.Config.ShowTypingCat) page.Children.Add(TypingCatSettings());
             if (App.Config.DesktopFences)
             {
                 AddLayoutControls(page);
@@ -370,6 +403,38 @@ namespace WinBar
                 }
             }
             return page;
+        }
+
+        private ToggleButton? _catSwitch;
+
+        internal static void SetTypingCat(bool on)
+        {
+            if (App.SafeMode || on == App.Config.ShowTypingCat) return;
+            App.Config.ShowTypingCat = on;
+            App.Config.Save();
+            if (_open?._catSwitch is { } toggle) toggle.IsChecked = on;
+            ((App)Application.Current).RefreshTypingCat();
+        }
+
+        private UIElement TypingCatSettings()
+        {
+            var cfg = App.Config;
+            _catSwitch = Switch(cfg.ShowTypingCat, SetTypingCat);
+            _catSwitch.IsEnabled = !App.SafeMode;
+            System.Windows.Automation.AutomationProperties.SetName(_catSwitch, "显示键盘猫");
+            var preview = new DockPanel();
+            preview.Children.Add(new TypingCatView { Width = 70, Height = 51, Margin = new Thickness(12, 0, 0, 0) });
+            preview.Children.Add(Row("键盘猫", App.SafeMode ? "安全模式下暂停显示" :
+                "跟着你敲键盘，只感知按下动作，不记录按键内容。鼠标靠近时自动淡出。", _catSwitch));
+            void Apply()
+            {
+                cfg.Save();
+                ((App)Application.Current).RefreshTypingCat();
+            }
+            return Card(preview,
+                Row("显示位置", "全屏、游戏和演示保护期间自动隐藏",
+                    Segments(["左下角", "右下角"], cfg.TypingCatOnLeft ? 0 : 1, i => { cfg.TypingCatOnLeft = i == 0; Apply(); })),
+                Row("大小", null, Segments(["小", "中", "大"], cfg.TypingCatSize, i => { cfg.TypingCatSize = i; Apply(); })));
         }
 
         private UIElement Wallpaper()

@@ -23,7 +23,7 @@ namespace WinBar
     /// Minimal Core Audio wrapper: the default speakers and microphone (master volume and mute), and the
     /// per-program volumes of the output device, the same ones the Windows volume mixer shows.
     /// </summary>
-    internal static class AudioController
+    internal static partial class AudioController
     {
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] internal class MMDeviceEnumeratorCom { }
 
@@ -32,6 +32,9 @@ namespace WinBar
         {
             [PreserveSig] int EnumAudioEndpoints(int dataFlow, int mask, out IntPtr devices);
             [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+            [PreserveSig] int RegisterEndpointNotificationCallback(IDeviceEvents listener);
+            [PreserveSig] int UnregisterEndpointNotificationCallback(IDeviceEvents listener);
         }
 
         [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -43,8 +46,8 @@ namespace WinBar
         [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IAudioEndpointVolume
         {
-            [PreserveSig] int RegisterControlChangeNotify(IntPtr p);
-            [PreserveSig] int UnregisterControlChangeNotify(IntPtr p);
+            [PreserveSig] int RegisterControlChangeNotify(IVolumeEvents listener);
+            [PreserveSig] int UnregisterControlChangeNotify(IVolumeEvents listener);
             [PreserveSig] int GetChannelCount(out uint count);
             [PreserveSig] int SetMasterVolumeLevel(float level, ref Guid ctx);
             [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid ctx);

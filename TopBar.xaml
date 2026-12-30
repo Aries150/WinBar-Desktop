@@ -1,4 +1,4 @@
-﻿<Window x:Class="WinBar.TopBar"
+<Window x:Class="WinBar.TopBar"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:WinBar"
@@ -14,13 +14,10 @@
             <Setter Property="CornerRadius" Value="12"/>
             <Setter Property="Padding" Value="10,8"/>
         </Style>
-        <Style x:Key="CcRow" TargetType="Button" BasedOn="{StaticResource BarButton}">
-            <Setter Property="Padding" Value="4"/>
-            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-        </Style>
     </Window.Resources>
     <Grid>
-        <Border x:Name="Pill" Height="36" Background="#0AFFFFFF" Padding="6,0">
+        <Border x:Name="Pill" Height="36" Background="#0AFFFFFF" Padding="6,0"
+                MaxWidth="{DynamicResource {x:Static SystemParameters.PrimaryScreenWidthKey}}">
             <Border.ContextMenu>
                 <ContextMenu x:Name="PillMenu">
                     <MenuItem x:Name="TopPinnedItem" Header="一直显示顶栏" IsCheckable="True" Click="TopPinnedItem_Click"/>
@@ -28,29 +25,23 @@
                     <MenuItem Header="WinBar 设置…" Click="Settings_Click"/>
                 </ContextMenu>
             </Border.ContextMenu>
-            <StackPanel Orientation="Horizontal">
+            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+            <Grid Grid.IsSharedSizeScope="True">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="LeftWing" Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition x:Name="RightWing" Width="Auto"/>
+                </Grid.ColumnDefinitions>
+            <StackPanel x:Name="LeftTools" Orientation="Horizontal" HorizontalAlignment="Left">
                 <!-- Power -->
                 <Button x:Name="PowerBtn" Style="{StaticResource BarButton}" Height="28" Width="34" Padding="0" Click="PowerBtn_Click" ToolTip="电源">
                     <TextBlock Style="{StaticResource Glyph}" Text="&#xE7E8;" FontSize="14"/>
                 </Button>
                 <Border Width="1" Height="16" Margin="4,0" Background="{StaticResource Stroke}"/>
-                <!-- CPU / memory / network speed -->
-                <Button x:Name="StatsBtn" Style="{StaticResource BarButton}" Height="28" Click="StatsBtn_Click">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource Label}" Text="CPU" FontSize="11" Foreground="{StaticResource FgDim}"/>
-                        <TextBlock x:Name="CpuText" Style="{StaticResource LabelStrong}" FontSize="12" Margin="4,0,0,0" MinWidth="28" Text="--"/>
-                        <TextBlock Style="{StaticResource Label}" Text="内存" FontSize="11" Foreground="{StaticResource FgDim}" Margin="6,0,0,0"/>
-                        <TextBlock x:Name="MemText" Style="{StaticResource LabelStrong}" FontSize="12" Margin="4,0,0,0" MinWidth="28" Text="--"/>
-                        <StackPanel Margin="8,0,0,0" VerticalAlignment="Center" MinWidth="54">
-                            <TextBlock x:Name="UpText" Style="{StaticResource Label}" FontSize="9.5" LineHeight="11" LineStackingStrategy="BlockLineHeight" Text="↑ 0K/s"/>
-                            <TextBlock x:Name="DownText" Style="{StaticResource Label}" FontSize="9.5" LineHeight="11" LineStackingStrategy="BlockLineHeight" Text="↓ 0K/s"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Button>
-                <Border Width="1" Height="16" Margin="4,0" Background="{StaticResource Stroke}"/>
 
                 <!-- Volume -->
-                <Button x:Name="VolBtn" Style="{StaticResource BarButton}" Height="28" Click="VolBtn_Click" MouseWheel="VolBtn_MouseWheel" ToolTip="音量（滚轮调节）">
+                <Button x:Name="VolBtn" Style="{StaticResource BarButton}" Height="28"
+                        Click="VolBtn_Click" MouseWheel="VolBtn_MouseWheel" ToolTip="点击或滚动调节音量" AutomationProperties.Name="音量">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock x:Name="VolGlyph" Style="{StaticResource Glyph}" Text="&#xE995;"/>
                         <TextBlock x:Name="VolText" Style="{StaticResource Label}" Margin="6,0,0,0"/>
@@ -83,8 +74,12 @@
                     <TextBlock x:Name="ImeText" Style="{StaticResource LabelStrong}" FontSize="13.5" Text="英"/>
                 </Button>
 
+            </StackPanel>
+            <local:ActivityCapsule x:Name="IslandButton" Grid.Column="1" Visibility="Collapsed" Margin="7,0"/>
+            <StackPanel x:Name="RightTools" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
                 <!-- WinBar hotkeys on / paused (by hand or for a game) -->
-                <Button x:Name="HotkeyBtn" Style="{StaticResource BarButton}" Height="28" Width="34" Padding="0" Click="HotkeyBtn_Click" MouseRightButtonUp="HotkeyBtn_RightClick">
+                <Button x:Name="HotkeyBtn" Style="{StaticResource BarButton}" Height="28" Width="34" Padding="0" PreviewMouseDown="HotkeyBtn_PreviewMouseDown"
+                        Click="HotkeyBtn_Click" MouseRightButtonUp="HotkeyBtn_RightClick">
                     <Grid>
                         <TextBlock x:Name="HotkeyGlyph" Style="{StaticResource Glyph}" Text="&#xE765;" FontSize="14"/>
                         <Line x:Name="HotkeySlash" X1="2" Y1="14" X2="16" Y2="0" Stroke="{StaticResource Danger}" StrokeThickness="1.6" StrokeEndLineCap="Round" StrokeStartLineCap="Round"
@@ -100,6 +95,16 @@
                         <Ellipse Canvas.Left="10.6" Canvas.Top="2.8" Width="2.8" Height="2.8" Fill="{StaticResource Fg}"/>
                         <Polyline Points="1.2,11 5.6,6.4 8.6,9.2 10.8,7.2 15.8,11.4" Stroke="{StaticResource Fg}" StrokeThickness="1.2" StrokeLineJoin="Round"/>
                     </Canvas>
+                </Button>
+
+                <!-- Remains available on Ethernet and when the radio is off. -->
+                <Button x:Name="WifiBtn" Style="{StaticResource BarButton}" Height="28" Width="34" Padding="0"
+                        Click="WifiBtn_Click" ToolTip="Wi-Fi" AutomationProperties.Name="Wi-Fi 网络">
+                    <Grid Width="18" Height="16">
+                        <TextBlock x:Name="WifiGlyph" Style="{StaticResource Glyph}" Text="&#xE701;" FontSize="16"/>
+                        <Line x:Name="WifiSlash" X1="2" Y1="1" X2="16" Y2="15" Stroke="{StaticResource FgDim}"
+                              StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
+                    </Grid>
                 </Button>
 
                 <!-- Bluetooth: devices, connecting and pairing -->
@@ -123,21 +128,19 @@
 
                 <Border Width="1" Height="16" Margin="4,0" Background="{StaticResource Stroke}"/>
 
-                <!-- Clock -->
-                <Button x:Name="ClockBtn" Style="{StaticResource BarButton}" Height="28" Click="ClockBtn_Click" ToolTip="日历和通知">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="DateText" Style="{StaticResource Label}" Foreground="{StaticResource FgDim}" Margin="0,0,8,0"/>
-                        <TextBlock x:Name="TimeText" Style="{StaticResource LabelStrong}" FontSize="13.5"/>
-                    </StackPanel>
-                </Button>
-
                 <!-- Pin: keep the bar shown -->
                 <Button x:Name="PinBtn" Style="{StaticResource BarButton}" Height="28" Width="28" Padding="0" Margin="2,0,0,0" Click="Pin_Click">
                     <local:PinIcon x:Name="PinTile" Width="22" Height="22"/>
                 </Button>
             </StackPanel>
+            </Grid>
+            </Viewbox>
         </Border>
 
+        <Popup x:Name="IslandPopup" PlacementTarget="{Binding ElementName=IslandButton}" Placement="Custom"
+               StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+            <local:ActivitySheet x:Name="IslandDetails" Margin="10,0,10,12" Effect="{StaticResource PopupShadow}"/>
+        </Popup>
         <!-- Power menu -->
         <Popup x:Name="PowerPopup" PlacementTarget="{Binding ElementName=PowerBtn}" Placement="Bottom" VerticalOffset="8"
                StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
@@ -170,6 +173,37 @@
                         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE711;" Width="20"/><TextBlock Style="{StaticResource Label}" Text="退出 WinBar" Margin="10,0,0,0"/></StackPanel>
                     </Button>
                 </StackPanel>
+            </Border>
+        </Popup>
+
+        <!-- The button owns this toggle. WPF's capture-based dismissal can close the popup
+             before the same click reaches the button, causing it to open again. -->
+        <Popup x:Name="VolPopup" PlacementTarget="{Binding ElementName=VolBtn}" Placement="Custom"
+               StaysOpen="True" AllowsTransparency="True">
+            <Border x:Name="VolCard" Width="264" Padding="10,9,14,9" Margin="10,0,10,12"
+                    Background="{StaticResource PopupBg}" CornerRadius="15" Effect="{StaticResource PopupShadow}"
+                    BorderBrush="{StaticResource PopupEdge}" BorderThickness="0.75" MouseWheel="VolBtn_MouseWheel">
+                <Grid Height="32">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="32"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="40"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="VolMute" Style="{StaticResource BarButton}" Padding="0" Click="Mute_Click"
+                            ToolTip="静音" AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}">
+                        <Grid Width="32" Height="32">
+                            <Ellipse Fill="{StaticResource ControlBg}"/>
+                            <TextBlock x:Name="VolMuteGlyph" Style="{StaticResource Glyph}" Text="&#xE995;" FontSize="16"/>
+                        </Grid>
+                    </Button>
+                    <Slider x:Name="VolAdjust" Grid.Column="1" Style="{StaticResource FlatSlider}" Minimum="0" Maximum="100"
+                            Margin="10,0,5,0" VerticalAlignment="Center" IsSnapToTickEnabled="True" TickFrequency="1"
+                            ValueChanged="VolSlider_ValueChanged" AutomationProperties.Name="扬声器音量"/>
+                    <TextBlock x:Name="VolPercent" Grid.Column="2" Style="{StaticResource LabelStrong}"
+                               TextAlignment="Right" FontSize="12.5"/>
+                    <TextBlock x:Name="VolUnavailable" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Label}"
+                               Margin="12,0,0,0" Foreground="{StaticResource FgDim}" Text="没有可用的播放设备" Visibility="Collapsed"/>
+                </Grid>
             </Border>
         </Popup>
 
@@ -293,9 +327,23 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Typing cat -->
+                        <Border x:Name="CcCatTile" Style="{StaticResource CcTile}" Margin="0,8,0,0" Padding="10,8" Visibility="Collapsed">
+                            <DockPanel>
+                                <ToggleButton x:Name="CcCatSwitch" Style="{StaticResource Switch}" DockPanel.Dock="Right"
+                                              VerticalAlignment="Center" Click="CcCatSwitch_Click" Cursor="Hand"
+                                              ToolTip="显示键盘猫" AutomationProperties.Name="显示键盘猫"/>
+                                <local:TypingCatView Width="36" Height="30" Margin="-3,0,6,0"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource LabelStrong}" Text="键盘猫" FontSize="12.5"/>
+                                    <TextBlock x:Name="CcCatSub" Style="{StaticResource Label}" FontSize="11" Foreground="{StaticResource FgDim}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
                         <!-- Clipboard history -->
                         <Border Style="{StaticResource CcTile}" Margin="0,8,0,0" Padding="6">
-                            <Button Style="{StaticResource CcRow}" Click="CcClipPage_Click" ToolTip="最近复制的文字">
+                            <Button Style="{StaticResource CcRow}" Click="CcClipPage_Click" ToolTip="最近复制的文字和图片">
                                 <DockPanel>
                                     <TextBlock DockPanel.Dock="Right" Style="{StaticResource Glyph}" Text="&#xE76C;" FontSize="10" Foreground="{StaticResource FgDim}" Margin="6,0,2,0"/>
                                     <Grid Width="30" Height="30">
@@ -304,40 +352,14 @@
                                     </Grid>
                                     <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Style="{StaticResource LabelStrong}" Text="剪贴板" FontSize="12.5"/>
-                                        <TextBlock x:Name="CcClipSub" Style="{StaticResource Label}" FontSize="11" Foreground="{StaticResource FgDim}" Text="还没有复制过文字" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock x:Name="CcClipSub" Style="{StaticResource Label}" FontSize="11" Foreground="{StaticResource FgDim}" Text="暂无记录" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                 </DockPanel>
                             </Button>
                         </Border>
                     </StackPanel>
 
-                    <!-- Wi-Fi page -->
-                    <StackPanel x:Name="CcWifiPage" Visibility="Collapsed" Margin="4,2,4,0">
-                        <DockPanel>
-                            <ToggleButton x:Name="WifiToggle" Style="{StaticResource Switch}" DockPanel.Dock="Right" Click="WifiToggle_Click"/>
-                            <Button Style="{StaticResource CcRow}" Padding="4,2" Click="CcBack_Click" ToolTip="返回">
-                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE76B;" FontSize="11"/>
-                            </Button>
-                            <TextBlock Style="{StaticResource LabelStrong}" Text="Wi-Fi" FontSize="14" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                        </DockPanel>
-                        <Border Height="1" Margin="0,10,0,8" Background="{StaticResource Stroke}"/>
-                        <DockPanel Margin="0,0,0,4">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource CcRow}" Padding="4,1" Click="WifiRescan_Click" ToolTip="重新扫描">
-                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE72C;" FontSize="11" Foreground="{StaticResource FgDim}"/>
-                            </Button>
-                            <TextBlock x:Name="WifiState" Style="{StaticResource Label}" Text="网络" FontSize="11" Foreground="{StaticResource FgDim}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                        </DockPanel>
-                        <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="WifiList"/>
-                        </ScrollViewer>
-                        <Border Height="1" Margin="0,8,0,4" Background="{StaticResource Stroke}"/>
-                        <Button Style="{StaticResource MenuItemButton}" Height="30" Click="WifiSystemList_Click">
-                            <TextBlock Style="{StaticResource Label}" Text="其他网络（输入密码）…"/>
-                        </Button>
-                        <Button Style="{StaticResource MenuItemButton}" Height="30" Click="WifiSettings_Click">
-                            <TextBlock Style="{StaticResource Label}" Text="Wi-Fi 设置…"/>
-                        </Button>
-                    </StackPanel>
+                    <local:WiFiPanel x:Name="CcWifiPage" Visibility="Collapsed" Margin="7"/>
 
                     <!-- Clipboard page -->
                     <StackPanel x:Name="CcClipPage" Visibility="Collapsed" Margin="4,2,4,0">
@@ -355,7 +377,7 @@
                             <StackPanel x:Name="ClipList"/>
                         </ScrollViewer>
                         <TextBlock Style="{StaticResource Label}" FontSize="10.5" Foreground="{StaticResource FgDim}" TextWrapping="Wrap" Margin="2,8,0,0"
-                                   Text="点一条放回剪贴板，再按 Ctrl+V 粘贴。仅在内存里保留最近 25 条，合计最多 50 万字符。超长文本不记入历史，退出后清空。"/>
+                                   Text="点击复制，右键移除。仅在内存中保留 25 条文字（共 50 万字）和 6 张图片（共 48 MiB），退出即清空。"/>
                     </StackPanel>
 
                     <!-- Bluetooth page -->

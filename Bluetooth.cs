@@ -100,7 +100,11 @@ namespace WinBar
         #region Paired devices
 
         /// <summary>The paired devices: connected ones first, then audio (which connects from here), then by name.</summary>
-        public static async Task<List<Device>> PairedAsync()
+        public static Task<List<Device>> PairedAsync() => PairedAsync(false);
+
+        // A failed enumeration must not look like every accessory disconnected.
+        // The island only queries batteries for the devices it can display.
+        internal static async Task<List<Device>> PairedAsync(bool inventoryOnly)
         {
             var found = new Dictionary<Guid, Device>();
             try
@@ -116,10 +120,11 @@ namespace WinBar
                         found[id] = found.TryGetValue(id, out var known) ? MergePaired(known, entry) : entry;
                     }
                 }
-                foreach (var d in found.Values.Where(d => d.Connected).ToList())
-                    found[d.Container] = d with { Battery = await BatteryAsync(d.Container) };
+                if (!inventoryOnly)
+                    foreach (var d in found.Values.Where(d => d.Connected).ToList())
+                        found[d.Container] = d with { Battery = await BatteryAsync(d.Container) };
             }
-            catch (Exception ex) { Config.Log("Bluetooth devices: " + ex.Message); }
+            catch (Exception ex) when (!inventoryOnly) { Config.Log("Bluetooth devices: " + ex.Message); }
             return found.Values.OrderByDescending(d => d.Connected).ThenByDescending(d => d.IsAudio)
                 .ThenBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(d => d.Container).ToList();
         }
@@ -153,10 +158,16 @@ namespace WinBar
             BluetoothDevice.GetDeviceSelectorFromPairingState(true), new[] { ContainerKey, ConnectedKey, CategoryKey },
             DeviceInformationKind.AssociationEndpoint);
 
+        internal static DeviceWatcher WatchPairedLe() => DeviceInformation.CreateWatcher(
+            BluetoothLEDevice.GetDeviceSelectorFromPairingState(true), new[] { ContainerKey, ConnectedKey, CategoryKey },
+            DeviceInformationKind.AssociationEndpoint);
+
+        internal static bool ConnectionChanged(DeviceInformationUpdate update) => update.Properties.ContainsKey(ConnectedKey);
+
         internal static Device? ClassicDevice(DeviceInformation d) => Prop(d, ContainerKey) is Guid id
             ? new Device(id, d.Name, CategoryOf(d), Prop(d, ConnectedKey) is true, d.Id, null, null) : null;
 
-        private static async Task<int?> BatteryAsync(Guid container)
+        internal static async Task<int?> BatteryAsync(Guid container)
         {
             var nodes = await DeviceInformation.FindAllAsync($"System.Devices.ContainerId:=\"{container:B}\"", new[] { BatteryKey }, DeviceInformationKind.Device);
             foreach (var n in nodes)

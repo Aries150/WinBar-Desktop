@@ -39,12 +39,12 @@ internal static class QuickActions
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
-    private static async void Navigate(string path)
+    private static async void Navigate(string path, bool personal = false)
     {
         try
         {
             var kind = await Task.Run(() => Directory.Exists(path) ? 1 : File.Exists(path) ? 2 : 0);
-            if (App.Exiting) return;
+            if (App.Exiting || personal && (TodoReminder.Locked || App.Config.PresentationPrivacy)) return;
             if (kind == 1)
             {
                 if (Launchpad.OpenInFileManager(path)) return;
@@ -87,6 +87,15 @@ internal static class QuickActions
                 {
                     if (name.Contains(text, StringComparison.OrdinalIgnoreCase) || Pinyin.Matches(name, text, out _)) Add(name, icon, run);
                 }
+                Command("任务中心 · 活动历史", "\uE8FD", () => SettingsWindow.ShowTasks("全部"));
+                Command("模型训练", "\uE9D2", () => SettingsWindow.ShowTasks("训练"));
+                Command("下载与文件操作", "\uE896", () => SettingsWindow.ShowTasks("下载"));
+                Command("Codex 额度与 Token", "\uE9D2", () => SettingsWindow.ShowTasks("额度"));
+                Command("Codex 对话", "\uE8F2", () => SettingsWindow.ShowTasks("Codex"));
+                if (!App.Config.PresentationPrivacy && !TodoReminder.Locked)
+                    foreach (var (alias, folder) in App.Config.FolderCommands.Take(32))
+                        if (folder != null && NavigationPath(folder) is { } location && alias.Length is > 0 and <= 30)
+                            Command(alias + " · 文件夹", "\uE8B7", () => Navigate(location, personal: true));
                 Command("打开设置", "\uE713", () => SettingsWindow.ShowSettings());
                 foreach (var (name,icon) in new[] { ("蓝牙","\uE702"), ("Wi-Fi","\uE701"), ("音量","\uE767"), ("剪贴板","\uE77F") })
                     Command(name, icon, () => App.TopBar?.OpenPanel(name));
@@ -100,6 +109,19 @@ internal static class QuickActions
                 Command(App.Config.PresentationPrivacy ? "关闭演示保护" : "开启演示保护", "\uE72E",
                     () => SettingsWindow.SetPrivacy(!App.Config.PresentationPrivacy));
                 Command("隐私与提醒", "\uE91C", () => SettingsWindow.ShowSettings("隐私与提醒"));
+                Command(RuntimeStats.Economy ? "关闭节能" : "本次节能", "\uEBAF", () => RuntimeStats.Economy = !RuntimeStats.Economy);
+                Command(App.Config.Quiet ? "结束专注" : "专注勿扰", "\uE708", () =>
+                {
+                    App.Config.Quiet = !App.Config.Quiet;
+                    App.Config.Save();
+                    if (App.Config.Quiet) TodoReminder.Silence();
+                    App.TopBar?.UpdateIslandVisibility();
+                });
+                Command("清理缓存 · Codex 统计索引", "\uE74D", async () =>
+                {
+                    if (MessageBox.Show("清除 WinBar 本地额度索引？不会删除 Codex 会话。", "WinBar", MessageBoxButton.OKCancel) == MessageBoxResult.OK &&
+                        !await CodexQuotaReader.Shared.ClearIndexAsync()) MessageBox.Show("索引清除失败。", "WinBar");
+                });
                 Command("性能诊断", "\uE9D2", () => SettingsWindow.ShowSettings("诊断"));
                 Command("Google 同步设置", "\uE787", () => SettingsWindow.ShowSettings("Google 日历"));
                 Command("重启 WinBar", "\uE72C", () =>

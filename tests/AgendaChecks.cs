@@ -63,6 +63,19 @@ internal static class AgendaChecks
             Check(!TodoStore.Add("lost", Day) && TodoStore.Items.Count == 1, "roll back creation");
         }
         Check(TodoStore.Remove(item) && TodoStore.Items.Count == 0, "recover after write failure");
+        File.WriteAllText(file, original, new System.Text.UTF8Encoding(true));
+        Check(!TodoStore.Add("lost", Day) && TodoStore.LoadError != null && File.ReadAllText(file) == original,
+            "preserve an externally edited file and stop uploading from stale memory");
+        TodoStore.RetryLoad();
+        Check(TodoStore.Items.Single().Text == "original", "reload external edit with BOM");
+        File.Delete(file);
+        Check(!TodoStore.Add("lost", Day) && !File.Exists(file), "do not re-create a deleted file from stale items");
+        File.Delete(file + ".bak");
+        TodoStore.RetryLoad();
+        File.WriteAllText(file, "[]");
+        Check(!TodoStore.Add("lost", Day) && File.ReadAllText(file) == "[]", "preserve externally created file");
+        TodoStore.RetryLoad();
+        Check(TodoStore.Items.Count == 0 && TodoStore.LoadError == null, "retry after file appeared");
     }
 
     private static void Uploads(string file)

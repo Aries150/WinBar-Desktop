@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 
 namespace WinBar
@@ -36,6 +37,15 @@ namespace WinBar
         /// <summary>Asked on the hook thread at the Win key's release: is a game (or a full-screen app) in front? Must only read fields.</summary>
         public static Func<bool>? InGame;
         public static event Action? Tapped;
+        internal static event Action? VolumePressed;
+        internal static bool IsVolumeKey(uint vk) => vk is 0xAD or 0xAE or 0xAF;
+
+        // One bit for the optional cat, never a key code or a queue. The dispatcher
+        // consumes it on the existing edge tick. The hook never waits for a frame.
+        private static int _typing = -1; // disabled / ready / pending
+        internal static void WatchTyping(bool enabled) => Interlocked.Exchange(ref _typing, enabled ? 0 : -1);
+        internal static void SignalTyping() => Interlocked.CompareExchange(ref _typing, 1, 0);
+        internal static bool TakeTypingTap() => Interlocked.CompareExchange(ref _typing, 0, 1) == 1;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
@@ -80,8 +90,13 @@ namespace WinBar
                 int msg = wParam.ToInt32();
                 bool down = msg is 0x100 or 0x104, up = msg is 0x101 or 0x105;
                 bool win = k.vkCode is 0x5B or 0x5C;
+                // A key at 0 or 100 may not cause a Core Audio notification.
+                // Leave the key to Windows and never wait for the UI here.
+                if (down && IsVolumeKey(k.vkCode) && VolumePressed is { } volume)
+                    Application.Current?.Dispatcher.BeginInvoke(volume);
                 if (!injected)
                 {
+                    if (down && Volatile.Read(ref _typing) == 0) SignalTyping();
                     if (win && down) { if (!_winDown) { _winDown = true; _other = false; } }
                     else if (down) { if (_winDown) _other = true; }
                     else if (win && up && _winDown)

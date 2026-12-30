@@ -479,6 +479,7 @@ namespace WinBar
         private string _rendered = "";
         private void Render()
         {
+            using var sample = RuntimeStats.Search.Start();
             _rendered = Search.Text.Trim();
             _appsDirty = false;
             string q = Search.Text.Trim();
@@ -491,7 +492,7 @@ namespace WinBar
             {
                 var known = App.Config.LaunchGroups!.SelectMany(g => g.Items)
                     .Select(p => new Item(DisplayName(p), p, GroupReference: true)).Concat(_allApps);
-                _shown = Match(q, known, _diskQuery == q ? _diskHits : Enumerable.Empty<Item>());
+                _shown = Match(q, known, _diskQuery == q ? _diskHits : Enumerable.Empty<Item>(), defer: IsVisible);
                 if (_diskQuery != q) QueryDisk(q);
             }
             else
@@ -993,8 +994,10 @@ namespace WinBar
                 // A trailing backslash (C:\) would escape the closing quote; double it.
                 string arg = folder.EndsWith('\\') ? folder + "\\" : folder;
                 rest = rest.Contains("%1") ? rest.Replace("%1", arg) : $"{rest} \"{arg}\"";
+                // Do not keep a removable drive busy as the launcher's working directory.
+                if (Path.GetPathRoot(workDir) == workDir) workDir = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory;
                 using var process = Process.Start(new ProcessStartInfo(exe, rest.Trim()) { UseShellExecute = false, WorkingDirectory = workDir });
-                return true;
+                return process != null;
             }
             catch (Exception ex) { Config.Log($"OneCommander {folder}: {ex.Message}"); return false; }
         }

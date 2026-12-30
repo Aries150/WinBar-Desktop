@@ -1,0 +1,109 @@
+<Viewbox x:Class="WinBar.TypingCatView" x:ClassModifier="internal"
+         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+         Stretch="Uniform" IsHitTestVisible="False" Focusable="False">
+    <Viewbox.Resources>
+        <SolidColorBrush x:Key="Ink" Color="#352F40"/>
+        <SolidColorBrush x:Key="Ginger" Color="#FFB567"/>
+        <SolidColorBrush x:Key="Slate" Color="#626078"/>
+        <LinearGradientBrush x:Key="Cream" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Offset="0.62" Color="#FFFCF5"/>
+            <GradientStop Offset="1" Color="#F5DDCB"/>
+        </LinearGradientBrush>
+        <Style x:Key="Outline" TargetType="Path">
+            <Setter Property="Stroke" Value="{StaticResource Ink}"/>
+            <Setter Property="StrokeThickness" Value="3.5"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+            <Setter Property="StrokeStartLineCap" Value="Round"/>
+            <Setter Property="StrokeEndLineCap" Value="Round"/>
+        </Style>
+        <Geometry x:Key="HeadShape">M 46,40 Q 44,9 51,8 Q 56,6 75,21 C 86,17 107,17 119,21 Q 138,6 143,9 Q 149,11 147,40 C 169,76 141,89 97,89 C 53,89 24,76 46,40 Z</Geometry>
+        <Geometry x:Key="PawShape">M -17,0 C -17,-13 -11,-20 0,-20 C 10,-20 17,-12 17,-2 C 17,8 8,11 -1,11 C -10,11 -17,8 -17,0 Z</Geometry>
+    </Viewbox.Resources>
+    <Canvas Width="200" Height="144">
+        <Ellipse Canvas.Left="9" Canvas.Top="124" Width="177" Height="18">
+            <Ellipse.Fill>
+                <RadialGradientBrush>
+                    <GradientStop Color="#96302B3A" Offset="0.46"/>
+                    <GradientStop Color="#00302B3A" Offset="1"/>
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+
+        <!-- Curled tail behind the right shoulder. -->
+        <Canvas>
+            <Canvas.RenderTransform><RotateTransform x:Name="Tail" CenterX="147" CenterY="99"/></Canvas.RenderTransform>
+            <Path Style="{StaticResource Outline}" StrokeThickness="24" Data="M 141,103 C 170,106 191,85 176,65"/>
+            <Path Style="{StaticResource Outline}" Stroke="{StaticResource Ginger}" StrokeThickness="17" Data="M 141,103 C 170,106 191,85 176,65"/>
+            <Path Style="{StaticResource Outline}" Stroke="#D8804C" StrokeThickness="4" Data="M 159,94 L 164,106 M 171,86 L 182,91"/>
+            <Path Style="{StaticResource Outline}" Stroke="#FFFBF2" StrokeThickness="17" Data="M 180,73 Q 179,69 176,65"/>
+        </Canvas>
+        <Path Style="{StaticResource Outline}" Fill="{StaticResource Cream}"
+              Data="M 43,106 Q 43,70 96,67 Q 150,70 150,106 L 150,116 L 43,116 Z"/>
+        <Path Style="{StaticResource Outline}" StrokeThickness="11" Stroke="#348C90" Data="M 64,81 Q 95,95 129,81"/>
+        <Ellipse Canvas.Left="89.5" Canvas.Top="85" Width="14" Height="14" Fill="#FFCB56" Stroke="{StaticResource Ink}" StrokeThickness="2.4"/>
+        <Path Style="{StaticResource Outline}" StrokeThickness="2" Data="M 94,92 L 99,92 M 96.5,92 L 96.5,96"/>
+
+        <Canvas>
+            <Canvas.RenderTransform>
+                <TransformGroup>
+                    <RotateTransform x:Name="Tilt" CenterX="97" CenterY="85"/>
+                    <TranslateTransform x:Name="Nod" Y="-3"/>
+                </TransformGroup>
+            </Canvas.RenderTransform>
+            <Path Fill="{StaticResource Cream}" Data="{StaticResource HeadShape}"/>
+            <Canvas Clip="{StaticResource HeadShape}">
+                <Path Fill="{StaticResource Ginger}" Data="M 37,2 L 91,2 C 95,39 56,48 34,50 Z"/>
+                <Path Fill="#DE864A" Data="M 76,18 Q 69,33 81,20 M 84,17 Q 78,33 89,18"/>
+                <Path Fill="{StaticResource Slate}" Data="M 107,8 C 111,36 141,45 158,47 L 158,5 Z"/>
+                <Path Fill="#F6958B" Data="M 54,35 Q 51,14 56,18 L 69,27 Z M 139,35 Q 142,14 137,18 L 124,27 Z"/>
+                <Path Fill="#F5DDCB" Data="M 33,58 C 48,90 147,92 159,58 L 157,100 L 36,98 Z"/>
+            </Canvas>
+            <Path Style="{StaticResource Outline}" Data="{StaticResource HeadShape}"/>
+            <Path Style="{StaticResource Outline}" StrokeThickness="2.6"
+                  Data="M 49,58 L 32,55 M 49,65 L 34,69 M 144,58 L 161,55 M 144,65 L 159,69"/>
+            <Ellipse Canvas.Left="53" Canvas.Top="61" Width="15" Height="8" Fill="#FFB1A2"/>
+            <Ellipse Canvas.Left="125" Canvas.Top="61" Width="15" Height="8" Fill="#FFB1A2"/>
+            <Canvas x:Name="OpenEyes">
+                <Canvas.RenderTransform><ScaleTransform x:Name="Eyes" CenterY="55"/></Canvas.RenderTransform>
+                <Ellipse Canvas.Left="65" Canvas.Top="46" Width="13" Height="17" Fill="{StaticResource Ink}"/>
+                <Ellipse Canvas.Left="115" Canvas.Top="46" Width="13" Height="17" Fill="{StaticResource Ink}"/>
+                <Ellipse Canvas.Left="67.5" Canvas.Top="48.5" Width="4.8" Height="4.8" Fill="White"/>
+                <Ellipse Canvas.Left="117.5" Canvas.Top="48.5" Width="4.8" Height="4.8" Fill="White"/>
+            </Canvas>
+            <Path x:Name="ClosedEyes" Style="{StaticResource Outline}" Opacity="0"
+                  Data="M 65,54 Q 71.5,60 78,54 M 115,54 Q 121.5,60 128,54"/>
+            <Path Fill="{StaticResource Ink}" Data="M 92,57 Q 96.5,54.5 101,57 Q 101,60 96.5,62 Q 92,60 92,57"/>
+            <Path Style="{StaticResource Outline}" StrokeThickness="2.8" Data="M 87,63 C 87,69 96.5,67 96.5,61 C 96.5,67 106,69 106,63"/>
+        </Canvas>
+
+        <!-- The front lip and key wells stay still while the two struck keycaps travel. -->
+        <Canvas Canvas.Top="3">
+        <Path Style="{StaticResource Outline}" Fill="#77748D"
+              Data="M 22,105 L 171,105 L 182,125 L 182,130 Q 182,136 174,136 H 19 Q 11,136 11,130 V 125 Z"/>
+        <Path Style="{StaticResource Outline}" Fill="#D8D8EB"
+              Data="M 25,95 H 168 Q 173,95 175,101 L 182,122 Q 184,129 176,129 H 17 Q 9,129 11,122 L 18,101 Q 20,95 25,95 Z"/>
+        <Canvas x:Name="Keys"/>
+        </Canvas>
+
+        <Canvas Canvas.Left="61" Canvas.Top="94">
+            <Canvas.RenderTransform>
+                <TransformGroup><RotateTransform x:Name="LeftWrist" Angle="-12"/><TranslateTransform x:Name="LeftPaw"/></TransformGroup>
+            </Canvas.RenderTransform>
+            <Path Style="{StaticResource Outline}" Fill="{StaticResource Cream}" Data="{StaticResource PawShape}"/>
+            <Path Fill="{StaticResource Ginger}" Data="M -14,-5 Q -13,-17 -2,-18 Q -1,-9 -14,-5"/>
+            <Path Style="{StaticResource Outline}" StrokeThickness="2.3" Data="M -6,9 L -5,5 M 3,10 L 4,6"/>
+        </Canvas>
+        <Canvas Canvas.Left="132" Canvas.Top="94">
+            <Canvas.RenderTransform>
+                <TransformGroup><RotateTransform x:Name="RightWrist" Angle="12"/><TranslateTransform x:Name="RightPaw"/></TransformGroup>
+            </Canvas.RenderTransform>
+            <Path Style="{StaticResource Outline}" Fill="{StaticResource Cream}" Data="{StaticResource PawShape}"/>
+            <Path Style="{StaticResource Outline}" StrokeThickness="2.3" Data="M -3,10 L -4,6 M 6,9 L 5,5"/>
+        </Canvas>
+        <Path x:Name="LeftTap" Style="{StaticResource Outline}" Stroke="#FFB94D" StrokeThickness="3.8"
+              Data="M 34,88 L 28,84 M 40,83 L 38,77" Opacity="0"/>
+        <Path x:Name="RightTap" Style="{StaticResource Outline}" Stroke="#FFB94D" StrokeThickness="3.8"
+              Data="M 159,88 L 165,84 M 153,83 L 155,77" Opacity="0"/>
+    </Canvas>
+</Viewbox>

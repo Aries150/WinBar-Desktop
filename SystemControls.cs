@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Management;
-using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,24 +38,55 @@ namespace WinBar
             });
         }
 
-        private static bool _noWmi;
+        // Subscribe once for the built-in panel. Drivers can change brightness
+        // without sending an ordinary keyboard event or opening an Explorer flyout.
+        internal static IDisposable? Watch(Action<int> changed)
+        {
+            ManagementEventWatcher? watcher = null;
+            try
+            {
+                watcher = new ManagementEventWatcher(@"root\WMI", "SELECT * FROM WmiMonitorBrightnessEvent");
+                watcher.EventArrived += (_, e) =>
+                {
+                    try
+                    {
+                        using var data = e.NewEvent;
+                        if (data["Active"] is not false && data["Brightness"] is byte level && level <= 100)
+                        {
+                            Volatile.Write(ref _retryWmi, 0);
+                            changed(level);
+                        }
+                    }
+                    catch (Exception ex) when (ex is ManagementException or InvalidOperationException or COMException) { }
+                };
+                watcher.Start();
+                return watcher;
+            }
+            catch
+            {
+                watcher?.Dispose();
+                return null;
+            }
+        }
+
+        private static long _retryWmi;
 
         private static int? WmiGet()
         {
-            if (_noWmi) return null;
+            if (Environment.TickCount64 < Volatile.Read(ref _retryWmi)) return null;
             try
             {
                 using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
                 foreach (ManagementObject o in s.Get()) using (o) return Convert.ToInt32(o["CurrentBrightness"]);
             }
             catch { }
-            _noWmi = true;
+            Volatile.Write(ref _retryWmi, Environment.TickCount64 + 60_000);
             return null;
         }
 
         private static bool WmiSet(int v)
         {
-            if (_noWmi) return false;
+            if (Environment.TickCount64 < Volatile.Read(ref _retryWmi)) return false;
             try
             {
                 using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM WmiMonitorBrightnessMethods");
@@ -117,7 +147,7 @@ namespace WinBar
         #endregion
     }
 
-    /// <summary>CPU and memory use and network speed, sampled once a second while the top bar shows.</summary>
+    /// <summary>CPU and memory use while the top bar shows. Adapter reads run off the UI thread.</summary>
     internal sealed class SystemStats
     {
         [StructLayout(LayoutKind.Sequential)] private struct FILETIME { public uint Low, High; public ulong Value => ((ulong)High << 32) | Low; }
@@ -132,26 +162,19 @@ namespace WinBar
         [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
 
         private ulong _idle, _total;
-        private long _rx, _tx;
-        private DateTime _at;
-        private NetworkInterface[] _nics = Array.Empty<NetworkInterface>();
-        private DateTime _nicsAt = DateTime.MinValue;
 
         public int Cpu { get; private set; }
         public int Memory { get; private set; }
         public double UsedGb { get; private set; }
         public double TotalGb { get; private set; }
-        public double Down { get; private set; }   // bytes per second
-        public double Up { get; private set; }
-
-        public SystemStats() => NetworkChange.NetworkAddressChanged += (s, e) => _nicsAt = DateTime.MinValue;
 
         public void Sample()
         {
             if (GetSystemTimes(out var idle, out var kernel, out var user))
             {
                 ulong i = idle.Value, t = kernel.Value + user.Value;   // kernel time includes idle time
-                if (_total != 0 && t > _total) Cpu = (int)Math.Round(100.0 * (1 - (double)(i - _idle) / (t - _total)));
+                if (_total != 0 && t > _total && i >= _idle)
+                    Cpu = (int)Math.Round(100.0 * Math.Clamp(1 - (double)(i - _idle) / (t - _total), 0, 1));
                 _idle = i; _total = t;
             }
             var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
@@ -162,35 +185,11 @@ namespace WinBar
                 UsedGb = (m.ullTotalPhys - m.ullAvailPhys) / 1073741824.0;
             }
 
-            // The physical adapters only: proxy TUN and VM adapters carry the same traffic a second time.
-            if ((DateTime.Now - _nicsAt).TotalSeconds > 30)
-            {
-                _nicsAt = DateTime.Now;
-                try
-                {
-                    _nics = NetworkInterface.GetAllNetworkInterfaces()
-                        .Where(n => n.OperationalStatus == OperationalStatus.Up
-                                 && n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
-                                 && !TopBar.IsVirtualAdapter(n.Description))
-                        .ToArray();
-                }
-                catch { _nics = Array.Empty<NetworkInterface>(); }
-                _at = default;   // the set changed: start the byte counts over
-            }
-            long rx = 0, tx = 0;
-            foreach (var n in _nics)
-                try { var s = n.GetIPStatistics(); rx += s.BytesReceived; tx += s.BytesSent; } catch { }
-            var now = DateTime.Now;
-            if (_at != default)
-            {
-                double secs = Math.Max(0.2, (now - _at).TotalSeconds);
-                Down = Math.Max(0, (rx - _rx) / secs);
-                Up = Math.Max(0, (tx - _tx) / secs);
-            }
-            _rx = rx; _tx = tx; _at = now;
         }
 
         public static string Speed(double bytesPerSec) =>
-            bytesPerSec >= 1024 * 1024 ? $"{bytesPerSec / 1048576:0.0}M/s" : $"{bytesPerSec / 1024:0}K/s";
+            bytesPerSec >= 1073741824 ? $"{bytesPerSec / 1073741824:0.#}G/s" :
+            bytesPerSec >= 104857600 ? $"{bytesPerSec / 1048576:0}M/s" :
+            bytesPerSec >= 1048576 ? $"{bytesPerSec / 1048576:0.#}M/s" : $"{bytesPerSec / 1024:0}K/s";
     }
 }

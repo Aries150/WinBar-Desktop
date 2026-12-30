@@ -30,6 +30,7 @@ namespace WinBar
         private TopStrip? _strip;
         private LeftStrip? _leftStrip;
         private TopBar? _top;
+        private TypingCatWindow? _typingCat;
         public static TopBar? TopBar => ((App)Current)._top;
 
         /// <summary>WinBar is closing its windows on purpose (exit, restart, end of the session).</summary>
@@ -208,12 +209,14 @@ namespace WinBar
             SearchMemory.Load();
             ClipboardHistory.Start();
             try { VolumeHud.Start(); } catch (Exception ex) { Config.Log("Volume indicator: " + ex); }
-            if (!SafeMode && Config.WindowTabs) WindowTabs.Start();
             _ = RemoveLegacyAutostartAsync();
             // Win key in a game: the dock and the top bar instead of the Start menu.
             WinKeyPeek.InGame = () => Hotkeys.PausedFor != null || (_strip?.IsFullScreen ?? false);
             WinKeyPeek.Tapped += () => { _side?.Peek(); _top?.Peek(); };
             WinKeyPeek.Start();
+            _strip.FullScreenChanged += _ => RefreshTypingCat();
+            Hotkeys.StateChanged += RefreshTypingCat;
+            RefreshTypingCat();
             // Build the app library while idle, so the first Ctrl+Space opens at once.
             _warmTimer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(4) };
             _warmTimer.Tick += (s, ev) => { _warmTimer.Stop(); Launchpad.Prewarm(); };
@@ -333,11 +336,33 @@ namespace WinBar
         }
 
         private DispatcherTimer? _clickTimer;
+
+        internal void RefreshTypingCat()
+        {
+            if (Exiting) return;
+            bool show = TypingCatWindow.ShouldShow(Config, SafeMode, TodoReminder.Locked,
+                _strip?.IsFullScreen == true, Hotkeys.PausedFor != null);
+            if (!show)
+            {
+                _typingCat?.Close();
+                _typingCat = null;
+                return;
+            }
+            if (_typingCat == null)
+            {
+                _typingCat = new TypingCatWindow();
+                _typingCat.Closed += (_, _) => _typingCat = null;
+                _typingCat.Show();
+            }
+            else _typingCat.Place();
+        }
+
         internal void PausePointer(bool pause)
         {
             if (_clickTimer == null || Exiting) return;
             _buttonDown = _primaryDown = false;
             _clickTimer.IsEnabled = !pause;
+            RefreshTypingCat();
         }
         // Shell flyout events for a drag can arrive just after the mouse button is released.
         private static long _lastPointerDown = -1000;
@@ -348,12 +373,21 @@ namespace WinBar
         private void PollButtons(object? sender, EventArgs e)
         {
             if (TodoReminder.Locked) return;
+            using var sample = RuntimeStats.Pointer.Start();
             EdgeAutoHide.PollEdges();
+            _typingCat?.Poll();
             // Read the short-press bit once. Polling it separately from each hidden
             // bar could let one bar consume a click intended for the other.
             short left = Native.GetAsyncKeyState(1), right = Native.GetAsyncKeyState(2);
             int both = (ushort)left | (ushort)right;
-            if (!_buttonDown && (both & 0x8001) == 0) return;
+            bool idle = !_buttonDown && (both & 0x8001) == 0;
+            if (_clickTimer != null)
+            {
+                int ms = RuntimeStats.PointerPeriod(idle && _typingCat == null && !EdgeAutoHide.NearEdge &&
+                    Environment.TickCount64 - _lastPointerDown > 1500);
+                if (_clickTimer.Interval.TotalMilliseconds != ms) _clickTimer.Interval = TimeSpan.FromMilliseconds(ms);
+            }
+            if (idle) return;
             bool down = (both & 0x8000) != 0;
             bool press = !_buttonDown && (both & 0x8001) != 0;
             if (down || press) _lastPointerDown = Environment.TickCount64;
@@ -369,6 +403,7 @@ namespace WinBar
                 var hit = Native.WindowFromPoint(p);
                 bool desktop = Native.IsDesktop(hit);
                 if (hit == IntPtr.Zero || desktop || !Native.IsOwnWindow(hit)) OutsideClick?.Invoke();
+                else _top?.DismissVolumeOutside(hit, p);
                 if (start && desktop && Wallpaper.IsRunning) OnDesktopPress(p);
             }
             if (start) PrimaryButtonChanged?.Invoke(p, true);
@@ -445,11 +480,12 @@ namespace WinBar
             _warmTimer?.Stop();
             TryCleanup(SearchMemory.Flush);
             TryCleanup(BluetoothLogin.Stop);
+            Hotkeys.StateChanged -= RefreshTypingCat;
+            TryCleanup(() => _typingCat?.Close());
             TryCleanup(WinKeyPeek.Stop);
             TryCleanup(WallpaperGuard.Stop);
             TryCleanup(TodoReminder.Stop);
             TryCleanup(GoogleAgenda.Stop);
-            TryCleanup(WindowTabs.Stop);
             TryCleanup(DesktopFences.Stop);
             TryCleanup(() => _top?.Close());
             TryCleanup(() => _side?.Close());

@@ -14,7 +14,7 @@ internal static partial class LaunchSearch
     private static readonly Dictionary<string, long> Outstanding = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim ParallelChecks = new(3);
     private static long _request;
-    private static bool _refreshQueued;
+    private static bool _refreshQueued, _refreshDesktop;
 
     private static (bool File, bool Folder, long At) Probe(string path)
     {
@@ -22,7 +22,7 @@ internal static partial class LaunchSearch
         return (file, !file && Directory.Exists(path), Environment.TickCount64);
     }
 
-    private static async void Recheck(string path, (bool File, bool Folder, long At) old)
+    private static async void Recheck(string path, (bool File, bool Folder, long At) old, bool searchOnly = false)
     {
         if (Outstanding.ContainsKey(path)) return;
         long id = ++_request;
@@ -40,14 +40,17 @@ internal static partial class LaunchSearch
                 if (!Outstanding.TryGetValue(path, out var current) || current != id) return;
                 Outstanding.Remove(path);
                 ExistsCache[path] = fresh;
-                if (fresh.File == old.File && fresh.Folder == old.Folder || _refreshQueued) return;
+                if (!searchOnly && fresh.File == old.File && fresh.Folder == old.Folder) return;
+                _refreshDesktop |= !searchOnly;
+                if (_refreshQueued) return;
                 _refreshQueued = true;
                 ui.BeginInvoke(DispatcherPriority.Background, () =>
                 {
                     _refreshQueued = false;
                     if (App.Exiting) return;
                     Launchpad.PathsChanged();
-                    DesktopFences.Refresh();
+                    if (_refreshDesktop) DesktopFences.Refresh();
+                    _refreshDesktop = false;
                 });
             });
         }

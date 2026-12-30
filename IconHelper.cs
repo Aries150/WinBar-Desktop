@@ -34,12 +34,15 @@ namespace WinBar
         private static readonly Dictionary<string, (ImageSource Image, long Bytes, LinkedListNode<string> Node)> Cache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly LinkedList<string> Recency = new();
         private static long _bytes;
+        internal static long CacheChecks, CacheHits;
         internal static long CachedBytes { get { lock (Cache) return _bytes; } }
         private static bool Lookup(string key, out ImageSource? result)
         {
             lock (Cache)
             {
+                CacheChecks++;
                 if (!Cache.TryGetValue(key, out var existing)) { result = null; return false; }
+                CacheHits++;
                 Recency.Remove(existing.Node);
                 Recency.AddFirst(existing.Node);
                 result = existing.Image;

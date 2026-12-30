@@ -57,6 +57,7 @@ namespace WinBar
                     if (App.Exiting) return;
                     ((App)Application.Current).PausePointer(true);
                     Silence();
+                    ClipboardHistory.CancelCapture();
                     if (App.Config.ClearClipboardOnLock) ClipboardHistory.Clear();
                     App.TopBar?.PrivacyChanged();
                 });
@@ -64,7 +65,12 @@ namespace WinBar
             if (e.Reason == SessionSwitchReason.SessionUnlock)
             {
                 _locked = false;
-                Application.Current?.Dispatcher.BeginInvoke(() => ((App)Application.Current).PausePointer(false));
+                Application.Current?.Dispatcher.BeginInvoke(() =>
+                {
+                    if (App.Exiting) return;
+                    ((App)Application.Current).PausePointer(false);
+                    App.TopBar?.PrivacyChanged();
+                });
             }
         }
 

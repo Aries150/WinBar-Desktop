@@ -91,6 +91,8 @@ internal partial class Config
             return result;
         }
         ExcludedHistoryFolders = Clean(ExcludedHistoryFolders);
+        DownloadFolders = Clean(DownloadFolders);
+        MoreTrainingFolders = Clean(MoreTrainingFolders);
         Pinned = Clean(Pinned);
         KeepVisible = Clean(KeepVisible);
         SeenTaskbarPins = Clean(SeenTaskbarPins);
@@ -103,6 +105,9 @@ internal partial class Config
         var aliases = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key,value) in ItemNames ?? new()) if (!string.IsNullOrWhiteSpace(value)) aliases[key] = value;
         ItemNames = aliases;
+        FolderCommands = (FolderCommands ?? new()).Where(kv => !string.IsNullOrWhiteSpace(kv.Key) &&
+            kv.Key.Length <= 30 && !string.IsNullOrWhiteSpace(kv.Value) && QuickActions.NavigationPath(kv.Value) != null)
+            .Take(32).ToDictionary(kv => kv.Key, kv => kv.Value);
         var speeds = new Dictionary<string,double>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key,value) in WallpaperSpeeds ?? new()) if (value > 0 && value <= 16) speeds[key] = value;
         WallpaperSpeeds = speeds;

@@ -26,6 +26,7 @@ namespace WinBar
         public List<string> Pinned { get; set; } = new();
         /// <summary>Dock always shown (floating over windows) instead of auto-hiding.</summary>
         public bool DockPinned { get; set; }
+        public bool DockPreviews { get; set; } = true;
         /// <summary>Dock on the right screen edge instead of the left.</summary>
         public bool DockOnRight { get; set; } = true;
         /// <summary>Dock along the bottom screen edge (horizontal); overrides <see cref="DockOnRight"/>.</summary>
@@ -34,6 +35,21 @@ namespace WinBar
         public DockSide Dock => DockAtBottom ? DockSide.Bottom : DockOnRight ? DockSide.Right : DockSide.Left;
         /// <summary>Top bar always shown (floating over windows) instead of auto-hiding.</summary>
         public bool TopPinned { get; set; }
+        public bool LiveIsland { get; set; } = true;
+        public bool IslandDownloads { get; set; } = true;
+        public bool IslandCodex { get; set; } = true;
+        public bool IslandFileOperations { get; set; } = true;
+        public bool IslandDrives { get; set; } = true;
+        public bool IslandAccessories { get; set; } = true;
+        public bool IslandPower { get; set; } = true;
+        public bool IslandTraining { get; set; } = true;
+        public string? TrainingFolder { get; set; }
+        public List<string> MoreTrainingFolders { get; set; } = new();
+        public bool ResumeTraining { get; set; }
+        internal IEnumerable<string> TrainingRoots() => new[] { TrainingFolder }.Concat(MoreTrainingFolders)
+            .OfType<string>().Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4);
+        public bool KeepIslandVisible { get; set; }
+        public List<string> DownloadFolders { get; set; } = new();
         /// <summary>Launchpad tabs and their items (full paths or shell "::{CLSID}" names). Null until first seeded.</summary>
         public List<LaunchGroup>? LaunchGroups { get; set; }
         /// <summary>Group that collects desktop items not assigned to any group yet.</summary>
@@ -48,12 +64,19 @@ namespace WinBar
         public HashSet<Guid> DisconnectAudioOnLogin { get; set; } = new();
         /// <summary>The notifications widget's desktop panel (position, rolled up, hidden).</summary>
         public LaunchGroup NotifyPanel { get; set; } = new() { Name = "通知" };
+        public Dictionary<string, string> FolderCommands { get; set; } = new();
+        public bool CacheQuota { get; set; }
+        public bool HideCodexQuota { get; set; }
         public string? GeekPath { get; set; }
         public bool HideDesktopIcons { get; set; }
         /// <summary>Show the groups as iPhone-style glass folders on the desktop (in place of Explorer's own icons).</summary>
         public bool DesktopFences { get; set; } = true;
+        public bool ShowTypingCat { get; set; }
+        public bool TypingCatOnLeft { get; set; }
+        public int TypingCatSize { get; set; } = 1;
         public bool PresentationPrivacy { get; set; }
         public bool PauseClipboard { get; set; }
+        public bool ClipboardImages { get; set; } = true;
         public bool ClearClipboardOnLock { get; set; }
         public bool PauseSearchMemory { get; set; }
         public List<string> ExcludedHistoryFolders { get; set; } = new();
@@ -81,8 +104,6 @@ namespace WinBar
         public List<string> SeenTaskbarPins { get; set; } = new();
         /// <summary>Names the user gave to launcher items, by item path.</summary>
         public Dictionary<string, string> ItemNames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-        /// <summary>Shift-drag a window onto another's title bar to make them tabs of one window.</summary>
-        public bool WindowTabs { get; set; } = true;
         /// <summary>Release WinBar's hotkeys (Ctrl+Space) while a game is in front.</summary>
         public bool PauseHotkeysInGames { get; set; } = true;
         /// <summary>Exe names always treated as games, even windowed.</summary>

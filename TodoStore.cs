@@ -38,30 +38,39 @@ namespace WinBar
         private static readonly string FilePath = Path.Combine(Config.Dir, "todos.json");
         private static List<Item>? _items;
         private static bool _preserveOriginal;
+        // null means the main file was absent, including a recovery from .bak.
+        private static byte[]? _original;
         public static string? LoadError { get; private set; }
         public static bool Recovered { get; private set; }
         public static event Action? Changed;
 
-        private static List<Item>? Read(string path)
+        private static byte[]? Read(string path)
         {
-            try
-            {
-                var items = JsonSerializer.Deserialize<List<Item>>(File.ReadAllBytes(path));
-                if (items == null || items.Any(i => i == null || i.Text == null || !Enum.IsDefined(i.State)))
-                    throw new JsonException("Invalid to-do list.");
-                return items;
-            }
+            try { return File.ReadAllBytes(path); }
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
+        }
+
+        private static List<Item>? Parse(byte[]? raw)
+        {
+            if (raw == null) return null;
+            ReadOnlySpan<byte> bytes = raw;
+            if (bytes.StartsWith("\uFEFF"u8)) bytes = bytes[3..];
+            var items = JsonSerializer.Deserialize<List<Item>>(bytes);
+            if (items == null || items.Any(i => i == null || i.Text == null || !Enum.IsDefined(i.State)))
+                throw new JsonException("Invalid to-do list.");
+            return items;
         }
 
         private static List<Item>? Load()
         {
             if (_items != null || LoadError != null) return _items;
             _preserveOriginal = false;
+            Recovered = false;
             try
             {
-                try { _items = Read(FilePath); }
+                _original = Read(FilePath);
+                try { _items = Parse(_original); }
                 catch (JsonException ex)
                 {
                     Config.Log("Todos: " + ex.Message);
@@ -70,7 +79,7 @@ namespace WinBar
                 if (_items == null)
                 {
                     // A locked file may be newer than the backup. Only fall back when absent or invalid.
-                    _items = Read(FilePath + ".bak");
+                    _items = Parse(Read(FilePath + ".bak"));
                     Recovered = _items != null;
                     if (_items == null && _preserveOriginal) throw new JsonException("No readable backup.");
                     _items ??= new();
@@ -88,6 +97,8 @@ namespace WinBar
 
         internal static void RetryLoad()
         {
+            if (LoadError == null) return;
+            _items = null;
             LoadError = null;
             Load();
             Changed?.Invoke();
@@ -189,17 +200,29 @@ namespace WinBar
             try
             {
                 Directory.CreateDirectory(Config.Dir);
+                byte[] raw = JsonSerializer.SerializeToUtf8Bytes(next, new JsonSerializerOptions { WriteIndented = true });
                 using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
                 {
-                    JsonSerializer.Serialize(stream, next, new JsonSerializerOptions { WriteIndented = true });
+                    stream.Write(raw);
                     stream.Flush(flushToDisk: true);
                 }
-                if (File.Exists(FilePath))
+                var current = Read(FilePath);
+                if ((current == null) != (_original == null) || !current.AsSpan().SequenceEqual(_original))
+                {
+                    // Stop both UI saves and background uploads until the user reloads.
+                    LoadError = "本地待办已在外部更改，已暂停写入。请重新读取后再操作。";
+                    _items = null;
+                    if (Changed != null)
+                        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => Changed?.Invoke());
+                    throw new IOException(LoadError);
+                }
+                if (current != null)
                 {
                     string backup = _preserveOriginal ? FilePath + ".corrupt." + Guid.NewGuid().ToString("N") : FilePath + ".bak";
                     File.Replace(tmp, FilePath, backup);
                 }
                 else File.Move(tmp, FilePath);
+                _original = raw;
                 _preserveOriginal = false;
             }
             catch (Exception ex)

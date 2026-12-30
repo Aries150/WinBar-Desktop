@@ -7,15 +7,14 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace WinBar
 {
     /// <summary>
-    /// The volume and brightness indicator, done the way macOS 26 does it: a small panel at the top right,
-    /// under the menu bar, with a symbol, a name and a level bar. Windows' own indicator sits at the bottom
-    /// centre, right over the dock. Make it transparent until it hides, without moving the host.
-    /// Several unrelated Explorer flyouts share the host class. Confirm a key or a changed level
-    /// before touching the native window or showing a replacement.
+    /// Master volume and panel brightness come directly from Windows. The
+    /// Explorer hook only handles the native flyout and fallback detection.
+    /// Neither game hotkey suspension nor mouse clicks block device events.
     /// </summary>
     internal sealed class VolumeHud : Window
     {
@@ -27,9 +26,14 @@ namespace WinBar
 
         private static IntPtr _hook;
         private static readonly Native.WinEventProc ShowProc = OnObjectShow;
-        private static IntPtr _island;
+        private static IntPtr _island, _candidate;
+        private static long _candidateAt;
         private static bool _running;
-        private static int _probe;
+        private static int _probe, _generation;
+        private static AudioController.LevelMonitor? _audio;
+        private static IDisposable? _brightnessEvents;
+        private static long _lastKey = -1000, _lastShown = -1000;
+        private static bool _readingKey;
         private const string IndicatorMarker = "WinBar.VolumeHud.OriginalStyle";
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetProp(IntPtr hwnd, string key, IntPtr value);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr RemoveProp(IntPtr hwnd, string key);
@@ -43,15 +47,20 @@ namespace WinBar
             // All processes, so a restarted Explorer's new indicator is caught too; the callback only
             // looks further at top-level windows of the indicator's class.
             _hook = Native.SetWinEventHook(0x8002 /*SHOW*/, 0x8003 /*HIDE*/, IntPtr.Zero, ShowProc, 0, 0, 0 /*OUTOFCONTEXT*/);
-            _lastBrightness = null;
-            _ = ReadBaselineAsync();
+            WinKeyPeek.VolumePressed += VolumeKey;
+            SystemEvents.PowerModeChanged += PowerChanged;
+            Connect();
         }
 
         public static void Stop()
         {
             if (!_running) return;
             _running = false;
+            _generation++;
             _probe++;
+            WinKeyPeek.VolumePressed -= VolumeKey;
+            SystemEvents.PowerModeChanged -= PowerChanged;
+            Disconnect();
             if (_hook != IntPtr.Zero) { Native.UnhookWinEvent(_hook); _hook = IntPtr.Zero; }
             Restore();
             _instance?._tick.Stop();
@@ -63,6 +72,32 @@ namespace WinBar
         {
             var bridge = Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Composition.DesktopWindowContentBridge", null);
             return bridge != IntPtr.Zero && Native.FindWindowEx(bridge, IntPtr.Zero, "Windows.UI.Input.InputSite.WindowClass", null) != IntPtr.Zero;
+        }
+
+        [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        // Explorer also uses XAML islands for snap layouts. Only take over a
+        // compact system indicator near the bottom centre of its own monitor.
+        internal static bool IndicatorBounds(Rect rect, Size screen, double scale)
+        {
+            if (scale <= 0 || screen.Width <= 0 || screen.Height <= 0) return false;
+            double width = rect.Width / scale, height = rect.Height / scale;
+            return width is >= 120 and <= 550 && height is >= 24 and <= 150 && width >= 1.8 * height &&
+                Math.Abs(rect.Left + rect.Width / 2 - screen.Width / 2) <= 80 * scale &&
+                rect.Top > screen.Height / 2 && (screen.Height - rect.Bottom) / scale is >= -5 and <= 225;
+        }
+
+        private static bool IsShellIndicator(IntPtr hwnd)
+        {
+            Native.GetWindowThreadProcessId(Native.FindWindow("Shell_TrayWnd", null), out uint shell);
+            Native.GetWindowThreadProcessId(hwnd, out uint owner);
+            if (shell == 0 || shell != owner || !GetWindowRect(hwnd, out var r) ||
+                r.Right <= r.Left || r.Bottom <= r.Top) return false;
+            var display = System.Windows.Forms.Screen.FromHandle(hwnd).Bounds;
+            var rect = new Rect(r.Left - display.Left, r.Top - display.Top, r.Right - r.Left, r.Bottom - r.Top);
+            return IndicatorBounds(rect, new Size(display.Width, display.Height), GetDpiForWindow(hwnd) / 96.0);
         }
 
         private static bool Conceal(IntPtr island)
@@ -116,11 +151,15 @@ namespace WinBar
             if (obj != 0 || child != 0 || hwnd == IntPtr.Zero || !_running || hook != _hook) return;
             if (ev == 0x8003)
             {
+                if (hwnd == _candidate) { _candidate = IntPtr.Zero; _probe++; }
                 if (hwnd == _island) Restore();
                 return;
             }
             if (Native.ClassOf(hwnd) != IslandClass || !IsIndicatorIsland(hwnd)) return;
-            if (App.RecentPointerPress) { _probe++; return; }
+            // SHOW and the hardware notification may arrive in either order.
+            // A window alone is never evidence that the user changed a level.
+            _candidate = hwnd;
+            _candidateAt = Environment.TickCount64;
             _ = CheckIndicatorAsync(hwnd, ++_probe);
         }
 
@@ -131,14 +170,109 @@ namespace WinBar
         internal enum Kind { None, Volume, Brightness }
 
         private static int? _lastBrightness;
+        private static long _brightnessChangedAt;
         private static (int Volume, bool Muted)? _lastVolume;
 
-        private static async Task ReadBaselineAsync()
+        private static void PowerChanged(object sender, PowerModeChangedEventArgs e)
         {
-            int probe = _probe;
-            _lastVolume = AudioController.Get();
-            int? value = await Brightness.GetAsync();
-            if (_running && probe == _probe) _lastBrightness = value;
+            if (e.Mode == PowerModes.Resume)
+                Application.Current?.Dispatcher.BeginInvoke(() => { if (_running) Connect(); });
+        }
+
+        private static void Connect()
+        {
+            int generation = ++_generation;
+            _probe++;
+            Disconnect();
+            _lastVolume = null;
+            _lastBrightness = null;
+            _brightnessChangedAt = Environment.TickCount64;
+            _lastKey = _lastShown = -1000;
+            var ui = Application.Current.Dispatcher;
+            _audio = new AudioController.LevelMonitor(ui, (value, baseline) =>
+            {
+                if (generation != _generation) return;
+                if (baseline) _lastVolume = value;
+                else Level(Kind.Volume, value.volume, value.muted);
+            });
+            _audio.Start();
+            _ = ConnectBrightnessAsync(generation, ui);
+        }
+
+        private static void Disconnect()
+        {
+            _candidate = IntPtr.Zero;
+            _readingKey = false;
+            _audio?.Dispose();
+            _audio = null;
+            if (_brightnessEvents is { } old) ReleaseWatcher(old);
+            _brightnessEvents = null;
+        }
+
+        private static void ReleaseWatcher(IDisposable watcher) => _ = Task.Run(() =>
+        {
+            try { watcher.Dispose(); }
+            catch (Exception ex) { Config.Log("Brightness events stop: " + ex.GetType().Name); }
+        });
+
+        private static async Task ConnectBrightnessAsync(int generation, Dispatcher ui)
+        {
+            try
+            {
+                var watcher = await Task.Run(() => Brightness.Watch(level =>
+                {
+                    if (!ui.HasShutdownStarted) ui.BeginInvoke(DispatcherPriority.Input, () =>
+                    {
+                        if (generation == _generation) Level(Kind.Brightness, level);
+                    });
+                }));
+                if (generation != _generation)
+                {
+                    if (watcher != null) ReleaseWatcher(watcher);
+                    return;
+                }
+                _brightnessEvents = watcher;
+                int? value = await Brightness.GetAsync();
+                if (_running && generation == _generation) _lastBrightness ??= value;
+            }
+            catch (Exception ex) { Config.Log("Brightness events: " + ex.GetType().Name); }
+        }
+
+        private static async void VolumeKey()
+        {
+            if (!_running || TodoReminder.Locked || App.Exiting) return;
+            _lastKey = Environment.TickCount64;
+            if (_readingKey) return;
+            _readingKey = true;
+            long shownAt = _lastShown;
+            int generation = _generation;
+            try
+            {
+                // The low-level key message can precede the actual system change.
+                await Task.Delay(40);
+                if (generation != _generation || !_running || _lastShown != shownAt) return;
+                if (_audio is { Listening: false }) _audio.Start();
+                if (AudioController.Get() is { } v) Level(Kind.Volume, v.volume, v.muted, true);
+            }
+            catch (Exception ex) { Config.Log("Volume key: " + ex.GetType().Name); }
+            finally { if (generation == _generation) _readingKey = false; }
+        }
+
+        // Some panel drivers accept a subscription but send no events. Reuse
+        // the existing status samples, rejecting reads begun before a newer event.
+        internal static void Observe(Kind kind, int value, bool muted = false, long sampledAt = long.MaxValue)
+        {
+            if (!_running) return;
+            if (kind == Kind.Volume && _audio is not { Listening: true, FollowsDefault: true })
+            {
+                if (_lastVolume == null) _lastVolume = (value, muted);
+                else Level(kind, value, muted);
+            }
+            if (kind == Kind.Brightness && sampledAt >= _brightnessChangedAt)
+            {
+                if (_lastBrightness == null) _lastBrightness = value;
+                else Level(kind, value);
+            }
         }
 
         internal static Kind DetectKind(bool dragging, bool volumeKey, (int, bool)? oldVolume,
@@ -157,20 +291,32 @@ namespace WinBar
         {
             try
             {
-                // Dragging a tab can show the Windows snap UI with the very same XAML host.
-                if (PointerDown) return;
-                bool key = Down(0xAD) || Down(0xAE) || Down(0xAF);
+                if (RecentlyShown())
+                {
+                    ConcealIfSafe();
+                    if (_brightnessEvents != null) return;
+                }
+                // Don't probe a snap layout during a drag. A confirmed system
+                // indicator can still be read while playing with the mouse down.
+                if ((PointerDown || App.RecentPointerPress) && !IsShellIndicator(hwnd)) return;
+                bool key = (_lastKey > _lastShown && Environment.TickCount64 - _lastKey < 250) ||
+                    Down(0xAD) || Down(0xAE) || Down(0xAF);
                 var volume = AudioController.Get();
                 var kind = DetectKind(false, key, _lastVolume, volume, null, null);
+                int? brightness = null;
                 if (kind == Kind.None)
                 {
-                    int? brightness = await Brightness.GetAsync();
-                    if (!_running || probe != _probe) return;
-                    kind = DetectKind(PointerDown || App.RecentPointerPress, false, _lastVolume, AudioController.Get(), _lastBrightness, brightness);
-                    if (brightness.HasValue) _lastBrightness = brightness;
+                    long started = Environment.TickCount64;
+                    brightness = await Brightness.GetAsync();
+                    if (!_running || probe != _probe || started < _brightnessChangedAt) return;
+                    volume = AudioController.Get();
+                    bool drag = (PointerDown || App.RecentPointerPress) && !IsShellIndicator(hwnd);
+                    kind = DetectKind(drag, false, _lastVolume, volume, _lastBrightness, brightness);
+                    _lastBrightness ??= brightness;
                 }
-                if (kind == Kind.None || !Native.IsWindowVisible(hwnd) || Native.ClassOf(hwnd) != IslandClass) return;
-                if (Conceal(hwnd)) Show(kind);
+                if (!Native.IsWindowVisible(hwnd) || Native.ClassOf(hwnd) != IslandClass) return;
+                if (kind == Kind.Volume && volume is { } v) Level(kind, v.volume, v.muted, true);
+                if (kind == Kind.Brightness && brightness is int b) Level(kind, b, force: true);
             }
             catch (Exception ex) { Config.Log("Volume indicator check: " + ex.Message); }
         }
@@ -181,11 +327,71 @@ namespace WinBar
 
         private static VolumeHud? _instance;
 
-        private static void Show(Kind kind)
+        private const int PairWindowMs = 300;
+
+        // Opening the interactive slider replaces only the passive volume
+        // indication. Brightness remains independent, including during a drag.
+        internal static void DismissVolume()
         {
-            if (!_running || kind == Kind.None) return;
-            _instance ??= new VolumeHud();
-            _instance.Present(kind);
+            if (_instance is not { IsVisible: true, _kind: Kind.Volume } hud) return;
+            hud._tick.Stop();
+            hud._hiding = false;
+            hud.BeginAnimation(OpacityProperty, null);
+            hud.Hide();
+        }
+
+        private static bool RecentlyShown() => Environment.TickCount64 - _lastShown < PairWindowMs &&
+            (_instance is { IsVisible: true, _hiding: false } || App.TopBar?.VolPopup.Child.IsVisible == true);
+
+        private static void ConcealIfSafe()
+        {
+            var hwnd = _candidate;
+            if (hwnd == IntPtr.Zero || hwnd == _island || !RecentlyShown() ||
+                Environment.TickCount64 - _candidateAt >= PairWindowMs) return;
+            try
+            {
+                if (Native.IsWindowVisible(hwnd) && Native.ClassOf(hwnd) == IslandClass &&
+                    IsIndicatorIsland(hwnd) && IsShellIndicator(hwnd)) Conceal(hwnd);
+            }
+            catch (Exception ex) { Restore(); Config.Log("Volume indicator conceal: " + ex.GetType().Name); }
+        }
+
+        internal static bool Level(Kind kind, int value, bool muted = false, bool force = false)
+        {
+            if (!_running || kind == Kind.None || value is < 0 or > 100) return false;
+            bool changed = kind == Kind.Volume ? _lastVolume != (value, muted) : _lastBrightness != value;
+            if (kind == Kind.Volume) _lastVolume = (value, muted);
+            else
+            {
+                _lastBrightness = value;
+                if (changed || force) _brightnessChangedAt = Environment.TickCount64;
+            }
+            if ((!changed && !force) || TodoReminder.Locked || App.Exiting) return false;
+            try
+            {
+                bool visible;
+                if (kind == Kind.Volume && App.TopBar is { VolPopup.IsOpen: true } bar)
+                {
+                    bar.DisplayVolume((value, muted));
+                    visible = bar.VolPopup.Child.IsVisible;
+                }
+                else
+                {
+                    _instance ??= new VolumeHud();
+                    _instance.Present(kind, value, muted);
+                    visible = _instance.IsVisible;
+                }
+                if (!visible) return false;
+                _lastShown = Environment.TickCount64;
+                ConcealIfSafe();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Restore();
+                Config.Log("Volume indicator show: " + ex.GetType().Name);
+                return false;
+            }
         }
 
         private const double PanelW = 250, ShadowRoom = 14;
@@ -194,10 +400,9 @@ namespace WinBar
         private readonly TextBlock _value = new() { FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Right };
         private readonly Border _fill = new() { CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left };
         private readonly Border _track = new() { Height = 6, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 7, 0, 0) };
-        private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(80) };
+        private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(150) };
         private Kind _kind;
         private long _hideAt;
-        private bool _briReading;
         private bool _hiding;
 
         private VolumeHud()
@@ -217,6 +422,7 @@ namespace WinBar
 
             _glyph.Style = (Style)Application.Current.FindResource("Glyph");
             _glyph.FontSize = 16;
+            _title.Foreground = Foreground;
             _title.FontFamily = (FontFamily)Application.Current.FindResource("UiFontMedium");
             _title.FontWeight = FontWeights.SemiBold;
             _value.Foreground = (Brush)Application.Current.FindResource("FgDim");
@@ -256,18 +462,19 @@ namespace WinBar
             _tick.Tick += (s, e) => Tick();
         }
 
-        private void Present(Kind kind)
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+
+        private void Present(Kind kind, int value, bool muted)
         {
             _kind = kind;
-            _glyph.Text = kind == Kind.Brightness ? "" : "";
-            _title.Text = kind == Kind.Brightness ? "显示器" : "声音";
-            Refresh();
+            DrawLevel(kind, value, muted);
             _hideAt = Environment.TickCount64 + 1500;
 
             // Top right, under the top bar, like the menu bar's indicators on macOS.
             var wa = SystemParameters.WorkArea;
             Left = wa.Right - PanelW - 14 - ShadowRoom;
-            Top = 10 - ShadowRoom + (App.Config.TopPinned ? TopStrip.StripHeight - 4 : 0);
+            Top = Math.Max(wa.Top, App.Config.TopPinned ? TopStrip.StripHeight - 4 : 0) + 10 - ShadowRoom;
             if (!IsVisible || _hiding)
             {
                 _hiding = false;
@@ -276,60 +483,60 @@ namespace WinBar
                 if (!IsVisible) Show();
                 BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
             }
+            // Bring a reused window above other topmost windows, without taking focus.
+            SetWindowPos(new WindowInteropHelper(this).Handle, new IntPtr(-1), 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010 /* NOSIZE | NOMOVE | NOACTIVATE */);
             _tick.Start();
         }
 
-        /// <summary>Keeps the level current while a key is held; the panel goes 1.5 s after the last change.</summary>
-        private void Tick()
+        private bool _checking;
+        private async void Tick()
         {
-            bool changed = Refresh();
-            long now = Environment.TickCount64;
-            bool held = (Native.GetAsyncKeyState(0xAE) & 0x8000) != 0 || (Native.GetAsyncKeyState(0xAF) & 0x8000) != 0;
-            if (changed || held) _hideAt = now + 1500;
-            if (now < _hideAt || _hiding) return;
-            _tick.Stop();
-            _hiding = true;
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(260));
-            fade.Completed += (s, e) => { if (_hiding) { Hide(); _hiding = false; } };
-            BeginAnimation(OpacityProperty, fade);
-            _ = ReadBaselineAsync();
-        }
-
-        private int _shown = -1;
-        private bool _shownMuted;
-
-        /// <summary>Reads the level and shows it; true when it changed.</summary>
-        private bool Refresh()
-        {
-            if (_kind == Kind.Volume)
+            if (!_running || _hiding) return;
+            // A slow display driver must never keep the overlay open.
+            if (Environment.TickCount64 >= _hideAt)
             {
-                if (AudioController.Get() is not { } v) return false;
-                _lastVolume = v;
-                return ShowLevel(v.volume, v.muted, v.muted ? "" : v.volume == 0 ? "" : v.volume < 34 ? "" : v.volume < 67 ? "" : "");
+                _tick.Stop();
+                _hiding = true;
+                var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(260));
+                fade.Completed += (s, e) => { if (_hiding) { Hide(); _hiding = false; } };
+                BeginAnimation(OpacityProperty, fade);
+                // Restore the native indicator on its own HIDE, not mid-fade.
+                if (_island != IntPtr.Zero && !Native.IsWindowVisible(_island)) Restore();
+                return;
             }
-            if (_briReading) return false;
-            _briReading = true;
-            Brightness.GetAsync().ContinueWith(t => Dispatcher.BeginInvoke(() =>
+            if (_checking) return;
+            _checking = true;
+            int generation = _generation;
+            try
             {
-                _briReading = false;
-                if (!t.IsCompletedSuccessfully || t.Result is not int b || _kind != Kind.Brightness) return;
-                _lastBrightness = b;
-                if (ShowLevel(b, false, "")) _hideAt = Environment.TickCount64 + 1500;
-            }));
-            return false;
+                // Fallback only during a visible HUD on hardware without events.
+                if (_kind == Kind.Volume && _audio?.Listening != true && AudioController.Get() is { } v)
+                    Level(Kind.Volume, v.volume, v.muted);
+                else if (_kind == Kind.Brightness && _brightnessEvents == null)
+                {
+                    var shown = _lastShown;
+                    int? current = await Brightness.GetAsync();
+                    if (!_running || generation != _generation || _hiding || !IsVisible ||
+                        _kind != Kind.Brightness || shown != _lastShown) return;
+                    if (current is int b) Level(Kind.Brightness, b);
+                }
+            }
+            catch (Exception ex) { Config.Log("Volume indicator refresh: " + ex.GetType().Name); }
+            finally { _checking = false; }
         }
 
-        private bool ShowLevel(int level, bool muted, string glyph)
+        internal void DrawLevel(Kind kind, int level, bool muted = false)
         {
-            bool changed = level != _shown || muted != _shownMuted;
-            _shown = level;
-            _shownMuted = muted;
-            _glyph.Text = glyph;
-            _value.Text = muted ? "静音" : level.ToString();
-            double width = PanelW - 14 - 16 - 32 - 12;
-            _fill.Width = Math.Max(0, width * Math.Clamp(level, 0, 100) / 100.0);
+            bool brightness = kind == Kind.Brightness;
+            muted &= !brightness;
+            _title.Text = brightness ? "屏幕亮度" : "音量";
+            _glyph.Text = brightness ? "\uE706" : muted ? "\uE74F" : level == 0 ? "\uE992" :
+                level < 34 ? "\uE993" : level < 67 ? "\uE994" : "\uE995";
+            _value.Text = muted ? "静音" : $"{level}%";
+            const double width = PanelW - 14 - 16 - 32 - 12 - 1.5;
+            _fill.Width = width * Math.Clamp(level, 0, 100) / 100.0;
             _fill.Opacity = muted ? 0.35 : 1;
-            return changed;
         }
 
         #endregion

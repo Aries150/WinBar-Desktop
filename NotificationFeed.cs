@@ -28,7 +28,8 @@ namespace WinBar
     /// </summary>
     internal static class NotificationFeed
     {
-        internal sealed record Item(uint Id, string App, string? Aumid, string Title, string Body, DateTimeOffset Time, ImageSource? Icon);
+        internal sealed record Item(uint Id, string App, string? Aumid, string Title, string Body, DateTimeOffset Time, ImageSource? Icon,
+            bool Reminder = false);
 
         internal enum State { Starting, Ready, Denied, Unavailable }
 
@@ -37,7 +38,7 @@ namespace WinBar
         /// <summary>Raised on the UI thread when <see cref="Items"/> or <see cref="Status"/> changes.</summary>
         private static event Action? Changed;
 
-        internal sealed record Raw(uint Id, string Aumid, string Title, string Body, DateTimeOffset Time);
+        internal sealed record Raw(uint Id, string Aumid, string Title, string Body, DateTimeOffset Time, bool Reminder = false);
         private sealed record AppLook(string Name, ImageSource? Icon);
 
         private static readonly string DbDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Windows\Notifications");
@@ -225,8 +226,8 @@ namespace WinBar
         {
             Items = _raw
                 .Select(r => _apps.TryGetValue(r.Aumid, out var look)
-                    ? new Item(r.Id, look.Name, r.Aumid.Length > 0 ? r.Aumid : null, r.Title.Length > 0 ? r.Title : look.Name, r.Body, r.Time, look.Icon)
-                    : new Item(r.Id, GuessName(r.Aumid), r.Aumid.Length > 0 ? r.Aumid : null, r.Title.Length > 0 ? r.Title : GuessName(r.Aumid), r.Body, r.Time, null))
+                    ? new Item(r.Id, look.Name, r.Aumid.Length > 0 ? r.Aumid : null, r.Title.Length > 0 ? r.Title : look.Name, r.Body, r.Time, look.Icon, r.Reminder)
+                    : new Item(r.Id, GuessName(r.Aumid), r.Aumid.Length > 0 ? r.Aumid : null, r.Title.Length > 0 ? r.Title : GuessName(r.Aumid), r.Body, r.Time, null, r.Reminder))
                 .OrderByDescending(i => i.Time)
                 .ToList();
             Status = State.Ready;
@@ -267,28 +268,28 @@ namespace WinBar
             {
                 long expiry = r.IsDBNull(4) ? 0 : r.GetInt64(4);
                 if (expiry > 0 && expiry < now) continue;
-                var (title, body) = ParsePayload(r.IsDBNull(2) ? Array.Empty<byte>() : (byte[])r.GetValue(2));
+                var (title, body, reminder) = ParsePayload(r.IsDBNull(2) ? Array.Empty<byte>() : (byte[])r.GetValue(2));
                 list.Add(new Raw((uint)r.GetInt64(0), r.IsDBNull(1) ? "" : r.GetString(1), title, body,
-                                 new DateTimeOffset(DateTime.FromFileTimeUtc(r.GetInt64(3))).ToLocalTime()));
+                                 new DateTimeOffset(DateTime.FromFileTimeUtc(r.GetInt64(3))).ToLocalTime(), reminder));
             }
             return list;
         }
 
         /// <summary>The first text of the toast's first binding as the title, the rest as the body.</summary>
-        private static (string, string) ParsePayload(byte[] payload)
+        internal static (string Title, string Body, bool Reminder) ParsePayload(byte[] payload)
         {
             try
             {
-                var xml = new System.Xml.XmlDocument();
+                var xml = new System.Xml.XmlDocument { XmlResolver = null };
                 xml.LoadXml(System.Text.Encoding.UTF8.GetString(payload).TrimStart('﻿', '\0').TrimEnd('\0'));
                 var binding = xml.SelectSingleNode("/toast/visual/binding");
                 var texts = binding == null ? new List<string>()
                     : binding.SelectNodes("text")!.Cast<System.Xml.XmlNode>().Select(t => t.InnerText.Trim()).Where(t => t.Length > 0).ToList();
                 string title = texts.Count > 0 ? texts[0] : "";
                 string body = string.Join("  ", texts.Skip(1)).Replace("\r", " ").Replace("\n", " ");
-                return (title, body);
+                return (title, body, xml.DocumentElement?.GetAttribute("scenario") == "reminder");
             }
-            catch { return ("", ""); }
+            catch { return ("", "", false); }
         }
 
         /// <summary>A readable name from the app id until Windows gives the real one.</summary>

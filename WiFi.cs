@@ -1,130 +1,157 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Devices.Radios;
 using Windows.Devices.WiFi;
+using Windows.Networking.Connectivity;
 
 namespace WinBar
 {
-    /// <summary>
-    /// The Wi-Fi adapter for the control center: on/off, the networks in range, and joining one that
-    /// Windows already knows (or that has no password). A network that needs a new password goes to
-    /// Windows' own network list, where the password can be typed.
-    /// </summary>
     internal static class WiFi
     {
-        public sealed record Network(string Ssid, int Bars, bool Secured, bool Connected, WiFiAvailableNetwork Raw);
+        internal sealed record Network(string Ssid, int Bars, bool Secured, bool Connected, WiFiAvailableNetwork? Raw = null);
+        internal enum State { Ready, Off, Unavailable, Denied, ScanFailed }
+        internal sealed record Snapshot(State Status, IReadOnlyList<Network> Networks);
 
-        private sealed record Hardware(WiFiAdapter Adapter, Radio Radio);
-        private static readonly DeviceLookup<Hardware> Devices = new(FindAsync, Detach);
-        public static event Action? Changed;
+        // Reading the switch on the bar must never request location access or scan nearby networks.
+        private static readonly DeviceLookup<Radio> Radios = new(FindRadioAsync, r => r.StateChanged -= RadioChanged);
+        private static readonly DeviceLookup<WiFiAdapter> Adapters = new(FindAdapterAsync, a => a.AvailableNetworksChanged -= NetworksChanged);
+        internal static event Action? PowerChanged;
+        internal static event Action? Changed;
 
         private static void NetworksChanged(WiFiAdapter sender, object args) => Changed?.Invoke();
-        private static void RadioChanged(Radio sender, object args) => Changed?.Invoke();
-
-        private static void Detach(Hardware devices)
+        private static void RadioChanged(Radio sender, object args)
         {
-            try { devices.Adapter.AvailableNetworksChanged -= NetworksChanged; }
-            finally { devices.Radio.StateChanged -= RadioChanged; }
+            PowerChanged?.Invoke();
+            Changed?.Invoke();
         }
 
-        private static async Task<Hardware?> FindAsync()
+        private static async Task<Radio?> FindRadioAsync()
         {
             try
             {
-                var access = await WiFiAdapter.RequestAccessAsync();
-                if (access != WiFiAccessStatus.Allowed) return null;
-                var adapter = (await WiFiAdapter.FindAllAdaptersAsync()).FirstOrDefault();
                 var radio = (await Radio.GetRadiosAsync()).FirstOrDefault(r => r.Kind == RadioKind.WiFi);
-                if (adapter == null || radio == null) return null;
-                adapter.AvailableNetworksChanged += NetworksChanged;
-                try { radio.StateChanged += RadioChanged; }
-                catch { adapter.AvailableNetworksChanged -= NetworksChanged; throw; }
-                return new Hardware(adapter, radio);
+                if (radio != null) radio.StateChanged += RadioChanged;
+                return radio;
             }
-            catch (Exception ex) { Config.Log("Wi-Fi: " + ex.Message); return null; }
+            catch (Exception ex) { Config.Log("Wi-Fi radio: " + ex.GetType().Name); return null; }
         }
 
-        /// <summary>The PC has a Wi-Fi adapter WinBar may use.</summary>
-        public static async Task<bool> IsAvailableAsync() => await Devices.GetAsync() != null;
-
-        /// <summary>null when there is no Wi-Fi radio.</summary>
-        public static async Task<bool?> IsOnAsync()
+        private static async Task<WiFiAdapter?> FindAdapterAsync()
         {
-            if (await Devices.GetAsync() is not { } devices) return null;
-            try { return devices.Radio.State == RadioState.On; }
-            catch (Exception ex) { Devices.Invalidate(devices); Config.Log("Wi-Fi state: " + ex.Message); return null; }
+            if (await WiFiAdapter.RequestAccessAsync() != WiFiAccessStatus.Allowed)
+                throw new UnauthorizedAccessException();
+            var adapter = (await WiFiAdapter.FindAllAdaptersAsync()).FirstOrDefault();
+            if (adapter != null) adapter.AvailableNetworksChanged += NetworksChanged;
+            return adapter;
         }
 
-        public static async Task SetAsync(bool on)
+        internal static async Task<bool?> IsOnAsync()
         {
-            if (await Devices.GetAsync() is not { } devices) return;
+            if (await Radios.GetAsync() is not { } radio) return null;
+            try { return radio.State == RadioState.On; }
+            catch (Exception ex) { Radios.Invalidate(radio); Config.Log("Wi-Fi state: " + ex.GetType().Name); return null; }
+        }
+
+        internal static async Task<bool> SetAsync(bool on)
+        {
+            if (await Radios.GetAsync() is not { } radio) return false;
             try
             {
-                if (await Radio.RequestAccessAsync() != RadioAccessStatus.Allowed ||
-                    await devices.Radio.SetStateAsync(on ? RadioState.On : RadioState.Off) != RadioAccessStatus.Allowed)
-                    Devices.Invalidate(devices);
+                if (await Radio.RequestAccessAsync() == RadioAccessStatus.Allowed &&
+                    await radio.SetStateAsync(on ? RadioState.On : RadioState.Off) == RadioAccessStatus.Allowed)
+                    return true;
             }
-            catch (Exception ex) { Devices.Invalidate(devices); Config.Log("Wi-Fi set: " + ex.Message); }
+            catch (Exception ex) { Config.Log("Wi-Fi switch: " + ex.GetType().Name); }
+            Radios.Invalidate(radio);
+            return false;
         }
 
-        /// <summary>
-        /// The networks in range, the connected one first, then by signal; one entry per name.
-        /// <paramref name="rescan"/> asks the adapter to look again (a few seconds).
-        /// </summary>
-        public static async Task<List<Network>> NetworksAsync(bool rescan)
+        // Do not collapse a secured access point and an open network with the same name.
+        internal static List<Network> Order(IEnumerable<Network> networks) => networks
+            .Where(n => !string.IsNullOrWhiteSpace(n.Ssid))
+            .OrderByDescending(n => n.Connected).ThenByDescending(n => n.Bars)
+            .ThenBy(n => n.Ssid, StringComparer.Ordinal).ThenByDescending(n => n.Secured)
+            .DistinctBy(n => (n.Ssid, n.Secured)).ToList();
+
+        private static bool Secured(NetworkSecuritySettings settings) =>
+            settings.NetworkAuthenticationType is not (NetworkAuthenticationType.Open80211 or NetworkAuthenticationType.None)
+            || settings.NetworkEncryptionType != NetworkEncryptionType.None;
+
+        internal static async Task<Snapshot> ReadAsync(bool rescan)
         {
-            var result = new List<Network>();
-            if (await Devices.GetAsync() is not { } devices) return result;
+            bool? on = await IsOnAsync();
+            if (on != true) return new(on == false ? State.Off : State.Unavailable, []);
+            WiFiAdapter? adapter = null;
             try
             {
-                if (rescan) await devices.Adapter.ScanAsync();
-                string? connected = await ConnectedSsidAsync(devices.Adapter);
-                foreach (var g in devices.Adapter.NetworkReport.AvailableNetworks
-                             .Where(n => !string.IsNullOrWhiteSpace(n.Ssid))
-                             .GroupBy(n => n.Ssid))
+                adapter = await Adapters.GetAsync();
+                if (adapter == null) return new(State.Unavailable, []);
+                if (rescan)
                 {
-                    var best = g.MaxBy(n => n.SignalBars)!;
-                    var auth = best.SecuritySettings.NetworkAuthenticationType;
-                    bool secured = auth is not (Windows.Networking.Connectivity.NetworkAuthenticationType.Open80211
-                                                or Windows.Networking.Connectivity.NetworkAuthenticationType.None);
-                    result.Add(new Network(g.Key, best.SignalBars, secured, g.Key == connected, best));
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    await adapter.ScanAsync().AsTask(timeout.Token);
                 }
+                var connected = await ConnectedAsync(adapter);
+                var rows = new List<Network>();
+                foreach (var n in adapter.NetworkReport.AvailableNetworks)
+                {
+                    bool secured = Secured(n.SecuritySettings);
+                    bool current = connected != null && n.Ssid == connected.Ssid && secured == connected.Secured;
+                    rows.Add(new Network(n.Ssid, n.SignalBars, secured, current, n));
+                }
+                // A scan can omit the connected AP, particularly while roaming.
+                if (connected != null && !rows.Any(n => n.Connected)) rows.Add(connected);
+                return new(State.Ready, Order(rows));
             }
-            catch (Exception ex) { Devices.Invalidate(devices); Config.Log("Wi-Fi scan: " + ex.Message); }
-            return result.OrderByDescending(n => n.Connected).ThenByDescending(n => n.Bars).ThenBy(n => n.Ssid).ToList();
+            catch (Exception ex)
+            {
+                if (adapter != null) Adapters.Invalidate(adapter);
+                if (ex is UnauthorizedAccessException) return new(State.Denied, []);
+                Config.Log("Wi-Fi scan: " + ex.GetType().Name);
+                return new(State.ScanFailed, []);
+            }
         }
 
-        private static async Task<string?> ConnectedSsidAsync(WiFiAdapter adapter)
+        private static async Task<Network?> ConnectedAsync(WiFiAdapter adapter)
         {
             try
             {
                 var profile = await adapter.NetworkAdapter.GetConnectedProfileAsync();
                 if (profile == null || !profile.IsWlanConnectionProfile) return null;
-                return profile.WlanConnectionProfileDetails.GetConnectedSsid() is { Length: > 0 } ssid ? ssid : profile.ProfileName;
+                string name = profile.WlanConnectionProfileDetails.GetConnectedSsid();
+                return new Network(string.IsNullOrEmpty(name) ? profile.ProfileName : name,
+                    profile.GetSignalBars() ?? 0, Secured(profile.NetworkSecuritySettings), true);
             }
             catch { return null; }
         }
 
-        /// <summary>Joins with a saved profile (or none needed); false when Windows needs more, such as a password.</summary>
-        public static async Task<bool> ConnectAsync(Network n)
+        // Let Windows use its saved profile. No passphrase is read, written or logged by WinBar.
+        internal static async Task<WiFiConnectionStatus> ConnectAsync(Network network)
         {
-            if (await Devices.GetAsync() is not { } devices) return false;
+            if (Adapters.Current is not { } adapter || network.Raw == null)
+                return WiFiConnectionStatus.NetworkNotAvailable;
             try
             {
-                var r = await devices.Adapter.ConnectAsync(n.Raw, WiFiReconnectionKind.Automatic);
-                if (r.ConnectionStatus != WiFiConnectionStatus.Success) Config.Log($"Wi-Fi connect: {r.ConnectionStatus}");
-                return r.ConnectionStatus == WiFiConnectionStatus.Success;
+                var reconnect = network.Secured ? WiFiReconnectionKind.Automatic : WiFiReconnectionKind.Manual;
+                var result = await adapter.ConnectAsync(network.Raw, reconnect);
+                return result.ConnectionStatus;
             }
-            catch (Exception ex) { Devices.Invalidate(devices); Config.Log("Wi-Fi connect: " + ex.Message); return false; }
+            catch (Exception ex)
+            {
+                Adapters.Invalidate(adapter);
+                Config.Log("Wi-Fi connect: " + ex.GetType().Name);
+                return ex is UnauthorizedAccessException ? WiFiConnectionStatus.AccessRevoked : WiFiConnectionStatus.UnspecifiedFailure;
+            }
         }
 
-        public static void Disconnect()
+        internal static bool Disconnect()
         {
-            if (Devices.Current is not { } devices) return;
-            try { devices.Adapter.Disconnect(); }
-            catch (Exception ex) { Devices.Invalidate(devices); Config.Log("Wi-Fi disconnect: " + ex.Message); }
+            if (Adapters.Current is not { } adapter) return false;
+            try { adapter.Disconnect(); return true; }
+            catch (Exception ex) { Adapters.Invalidate(adapter); Config.Log("Wi-Fi disconnect: " + ex.GetType().Name); return false; }
         }
     }
 }

@@ -117,7 +117,7 @@ namespace WinBar
 
         private static DateTime _lastCleanup;
 
-        /// <summary>Writes pending changes now (the session is ending and the process may be ended any moment).</summary>
+        /// <summary>Writes pending changes now (the session is ending and the process may be ended at any time).</summary>
         public static void Flush() => WritePending();
 
         // A delayed write must not overtake an exit flush and put an older snapshot back.

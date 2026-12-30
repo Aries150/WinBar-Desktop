@@ -4,6 +4,11 @@
 param(
     [switch] $NoRestore,
     [switch] $Everything,
+    [switch] $Activities,
+    [switch] $Hardware,
+    [ValidateRange(1, 120)] [int] $TransferSeconds,
+    [string] $TransferFolder,
+    [switch] $ExplorerTransfers,
     [switch] $FrameChecks,
     [string] $SilentVideo,
     [switch] $Stress
@@ -11,6 +16,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'WinBar tests require Windows.' }
+if ($TransferFolder -and -not $TransferSeconds) { throw 'Supply -TransferSeconds to observe local downloads.' }
+if ($ExplorerTransfers -and (!$TransferSeconds -or $TransferFolder)) { throw 'Use -ExplorerTransfers with -TransferSeconds and no download folder.' }
 if ($Stress -and -not $SilentVideo) { throw 'Supply -SilentVideo with a local silent video longer than 30 seconds.' }
 if ($SilentVideo) {
     $video = Get-Item -LiteralPath $SilentVideo
@@ -42,6 +49,14 @@ if ($NoRestore) { $arguments += '--no-restore' }
 if ($LASTEXITCODE -ne 0) { throw 'WinBar build failed.' }
 Invoke-WinBarCheck @{}
 if ($Everything) { Invoke-WinBarCheck @{ WINBAR_TEST_IPC = '1' } }
+if ($Activities) { Invoke-WinBarCheck @{ WINBAR_TEST_ACTIVITY = '1' } }
+if ($Hardware) { Invoke-WinBarCheck @{ WINBAR_TEST_HARDWARE = '1' } }
+if ($TransferSeconds) {
+    $options = @{ WINBAR_TEST_TRANSFERS = [string]$TransferSeconds }
+    if ($TransferFolder) { $options.WINBAR_TEST_TRANSFER_FOLDER = $TransferFolder }
+    if ($ExplorerTransfers) { $options.WINBAR_TEST_EXPLORER = '1' }
+    Invoke-WinBarCheck $options
+}
 
 if ($FrameChecks) {
     $ffmpeg = (Get-Command -Name ffmpeg -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source

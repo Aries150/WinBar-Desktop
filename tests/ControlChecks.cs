@@ -104,6 +104,8 @@ internal static class ControlChecks
 
     private static void Clipboard()
     {
+        Check(ClipboardHistory.Preview("  hello   \n  world  ", 20) == "hello world" &&
+            ClipboardHistory.Preview("abc🪟def", 4) == "abc…", "short Unicode labels");
         ClipboardHistory.Clear();
         string copy = new string('x', 20_000) + "完整结尾";
         ClipboardHistory.Record(copy);
@@ -118,6 +120,46 @@ internal static class ControlChecks
         for (int i = 0; i <= ClipboardHistory.MaxItems; i++) ClipboardHistory.Record(i.ToString());
         Check(ClipboardHistory.Items.Count == ClipboardHistory.MaxItems && ClipboardHistory.Items[^1] == "1",
             "Clipboard entry limit failed.");
+        ClipboardHistory.Clear();
+        static ClipboardImage Sample(int n, int w = 3, int h = 2)
+        {
+            var pixels = new byte[w * h * 4];
+            pixels[0] = (byte)n;
+            pixels[3] = 128;
+            return new ClipboardImage(BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, pixels, w * 4));
+        }
+        Check(ClipboardImage.Fits(3840, 2160) && !ClipboardImage.Fits(7680, 4320) &&
+            !ClipboardImage.Fits(int.MaxValue, int.MaxValue), "pixel allocation limit");
+        ClipboardHistory.Record("keep");
+        for (int i = 0; i <= ClipboardImage.Limit; ++i) ClipboardHistory.RecordEntry(new(null, Sample(i)));
+        var image = ClipboardHistory.Timeline[0].Image!;
+        ClipboardHistory.RecordEntry(new(null, Sample(ClipboardImage.Limit)));
+        Check(ClipboardHistory.Timeline.Count == 7 && ClipboardHistory.Timeline[^1].Text == "keep" &&
+            !ClipboardHistory.Timeline[^2].Image!.Same(Sample(0)) && image.Preview.IsFrozen, "image eviction and dedup");
+        var bitmap = image.Restore();
+        using var encoded = ClipboardImage.Encode(bitmap);
+        Check(image.Same(ClipboardImage.DecodePng(encoded)), "detached PNG round trip with alpha");
+        Check(Task.Run(() =>
+        {
+            using var output = ClipboardImage.Encode(image.Restore());
+            return image.Same(ClipboardImage.DecodePng(output));
+        }).GetAwaiter().GetResult(), "background PNG encoding and decoding");
+        Check(ClipboardHistory.Excluded(ClipboardImage.ForClipboard(bitmap, encoded)), "restored image excluded");
+        var confidential = new DataObject();
+        confidential.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]), false);
+        Check(ClipboardHistory.Excluded(confidential), "private clipboard");
+        ClipboardHistory.RecordEntry(new(null, Sample(1, 3000, 2200)));
+        ClipboardHistory.RecordEntry(new(null, Sample(2, 3000, 2200)));
+        Check(ClipboardHistory.Timeline.Count == 2 && ClipboardHistory.Timeline[0].Image!.Width == 3000, "pixel budget");
+        App.Config.ClipboardImages = false;
+        ClipboardHistory.ClearImages();
+        ClipboardHistory.RecordEntry(new(null, image));
+        Check(ClipboardHistory.Timeline.Count == 1 && ClipboardHistory.Timeline[0].Text == "keep", "independent image switch");
+        App.Config.ClipboardImages = true;
+        App.Config.PresentationPrivacy = true;
+        ClipboardHistory.RecordEntry(new(null, image));
+        Check(ClipboardHistory.Timeline.Count == 1, "presentation privacy");
+        App.Config.PresentationPrivacy = false;
         ClipboardHistory.Clear();
     }
 

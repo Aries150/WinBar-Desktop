@@ -24,7 +24,7 @@ internal sealed partial class SettingsWindow
             Buttons(("重启重读", Restart), ("恢复备份", cfg.BackupAvailable ? Recover : null)))));
         if (cfg.ReadOnlyReason != null) page.Children.Add(Note("当前设置更改不会保存。解除占用后请选择重启重读。"));
         else if (cfg.SaveError != null) page.Children.Add(Buttons(("重试保存", () => { cfg.Save(); Reload(); })));
-        if (App.SafeMode) page.Children.Add(Note("安全启动中。本次跳过壁纸、桌面分组和窗口组合，普通重启可恢复。"));
+        if (App.SafeMode) page.Children.Add(Note("安全启动中。本次跳过壁纸和桌面组件，普通重启可恢复。"));
         var stats = Note("");
         void OpenLog()
         {
@@ -33,6 +33,11 @@ internal sealed partial class SettingsWindow
         }
         page.Children.Add(Card(Row("本机性能", "仅在本页打开时采样", Buttons(("查看日志", OpenLog)))));
         page.Children.Add(stats);
+        page.Children.Add(Heading("最近 60 秒"));
+        var costs = Note("");
+        page.Children.Add(costs);
+        page.Children.Add(Note("耗时为墙钟时间，灵动岛包含后台读取等待。次数和耗时不能直接换算成 CPU 占用。"));
+        page.Children.Add(Card(Row("本次节能", "降低远离边缘时的鼠标采样和 Dock 兜底检查频率。退出后恢复。", Switch(RuntimeStats.Economy, on => RuntimeStats.Economy = on))));
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         TimeSpan? previous = null;
         long last = 0;
@@ -45,6 +50,12 @@ internal sealed partial class SettingsWindow
                 ? $"{100 * (time - before).TotalMilliseconds / (now - last) / Environment.ProcessorCount:F2}%" : "采样中";
             last = now;
             previous = time;
+            double hits = 100d * IconHelper.CacheHits / Math.Max(1, IconHelper.CacheChecks);
+            costs.Text = string.Join("\n", RuntimeStats.Pointer.Summary("鼠标"), RuntimeStats.Dock.Summary("Dock"),
+                RuntimeStats.Island.Summary("灵动岛"), RuntimeStats.Search.Summary("启动台"),
+                $"本次运行 · 图标命中 {hits:0.#}% · Dock 按钮复用 {SideBar.ButtonsReused} / 新建 {SideBar.ButtonsMade}",
+                App.TopBar?.FeedStats ?? "顶栏未运行",
+                $"最近额度读取 {CodexQuotaReader.Shared.BytesRead / 1048576d:F1} MiB · 索引命中 {CodexQuotaReader.Shared.CacheHits}");
             string search = Launchpad.LastSearch is { } q
                 ? $"本地 {q.LocalMs:F0} ms     全盘{(q.Responded ? "完成" : "未响应")} {q.TotalMs:F0} ms     其中排序 {q.SortMs:F1} ms"
                 : "尚无搜索样本";

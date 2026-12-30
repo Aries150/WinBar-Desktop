@@ -21,7 +21,7 @@ namespace WinBar
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
 
-        private const int ACCENT_ENABLE_GRADIENT = 1, ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+        private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
         private const int WCA_ACCENT_POLICY = 19;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -34,6 +34,7 @@ namespace WinBar
         public static void Apply(Window window, Color tint, bool round, bool light = false, bool noBorder = false)
         {
             var hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd == IntPtr.Zero) return;
             if (HwndSource.FromHwnd(hwnd) is { } src) src.CompositionTarget.BackgroundColor = Colors.Transparent;
 
             var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
@@ -47,20 +48,9 @@ namespace WinBar
                        : light ? 0x00DCDCDC : 0x00403C3A; // COLORREF 0x00BBGGRR: subtle edge
             DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref border, sizeof(int));
 
-            SetAccent(window, tint, blur: true);
-        }
-
-        /// <summary>
-        /// Acrylic blur, or a flat color: a blurred window is slow to compose while it moves, so bars
-        /// that follow a dragged window go flat for the drag.
-        /// </summary>
-        public static void SetAccent(Window window, Color tint, bool blur)
-        {
-            var hwnd = new WindowInteropHelper(window).Handle;
-            if (hwnd == IntPtr.Zero) return;
             var accent = new AccentPolicy
             {
-                AccentState = blur ? ACCENT_ENABLE_ACRYLICBLURBEHIND : ACCENT_ENABLE_GRADIENT,
+                AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND,
                 GradientColor = (uint)(tint.A << 24 | tint.B << 16 | tint.G << 8 | tint.R), // AABBGGRR
             };
             int size = Marshal.SizeOf<AccentPolicy>();
@@ -73,16 +63,5 @@ namespace WinBar
             }
             finally { Marshal.FreeHGlobal(ptr); }
         }
-
-        /// <summary>Switches a window between rounded and square corners.</summary>
-        public static void SetRound(Window window, bool round)
-        {
-            int corner = round ? 2 /*DWMWCP_ROUND*/ : 1 /*DWMWCP_DONOTROUND*/;
-            DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-        }
-
-        // The bars' and panels' tints follow the appearance: see Theme.
-        /// <summary>Light tint for bars that sit on (mostly light-themed) app windows.</summary>
-        public static readonly Color LightTint = Color.FromArgb(0xD0, 0xF3, 0xF3, 0xF5);
     }
 }

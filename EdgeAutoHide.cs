@@ -30,8 +30,10 @@ namespace WinBar
         private static bool _sampled;
         private static event Action<long>? Poll;
 
+        internal static bool NearEdge { get; private set; }
         internal static void PollEdges()
         {
+            NearEdge = false;
             _sampled = false;
             Poll?.Invoke(Environment.TickCount64);
         }
@@ -86,7 +88,7 @@ namespace WinBar
         private const int PeekMs = 5000;
 
         /// <summary>
-        /// Shows the bar for a moment even over a full-screen app (the Win key in a game). It stays while the
+        /// Shows the bar briefly even over a full-screen app (the Win key in a game). It stays while the
         /// pointer is on it, as usual, and goes when the pointer hasn't come within <see cref="PeekMs"/>, on a
         /// click elsewhere, or on a second call.
         /// </summary>
@@ -160,6 +162,7 @@ namespace WinBar
             var p = new Point(cursor.X / dpi.DpiScaleX, cursor.Y / dpi.DpiScaleY);
             // Hidden and the pointer far from this edge: nothing can happen soon, so look less often.
             bool far = !inside || DistanceToEdge(p) > FarFromEdge;
+            NearEdge |= Revealed || !far;
             _due = !Revealed && far ? now + SlowTickMs : now;
             if (!Revealed && far)
             {

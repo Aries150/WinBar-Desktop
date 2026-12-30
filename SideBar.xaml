@@ -12,6 +12,7 @@
                 <ContextMenu>
                     <MenuItem x:Name="DockPinnedItem" Header="一直显示侧栏" IsCheckable="True" Click="DockPinnedItem_Click"/>
                     <MenuItem x:Name="TopPinnedItem" Header="一直显示顶栏" IsCheckable="True" Click="TopPinnedItem_Click"/>
+                    <MenuItem Header="固定文件夹到 Dock…" Click="PinFolder_Click"/>
                     <MenuItem Header="侧栏位置">
                         <MenuItem x:Name="DockLeftItem" Header="左边" IsCheckable="True" Tag="Left" Click="DockSideItem_Click"/>
                         <MenuItem x:Name="DockRightItem" Header="右边" IsCheckable="True" Tag="Right" Click="DockSideItem_Click"/>
@@ -24,7 +25,6 @@
                     </MenuItem>
                     <MenuItem x:Name="FencesItem" Header="桌面文件夹（像手机一样分组）" IsCheckable="True" Click="FencesItem_Click"/>
                     <MenuItem x:Name="HideDesktopItem" Header="隐藏桌面图标" IsCheckable="True" Click="HideDesktopItem_Click"/>
-                    <MenuItem x:Name="WindowTabsItem" Header="窗口标签（按住 Shift 拖到另一窗口标题栏合并）" IsCheckable="True" Click="WindowTabsItem_Click"/>
                     <MenuItem x:Name="AutoStartItem" Header="开机自启动" IsCheckable="True" Click="AutoStartItem_Click"/>
                     <MenuItem Header="动态壁纸">
                         <MenuItem x:Name="WallpaperItem" Header="启用动态壁纸（双击桌面暂停）" IsCheckable="True" Click="WallpaperItem_Click"/>
@@ -147,8 +147,10 @@
 
         <!-- Window picker for apps with several windows -->
         <Popup x:Name="WindowsPopup" Placement="Right" HorizontalOffset="14" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-            <Border Background="{StaticResource PopupBg}" CornerRadius="12" Padding="6" BorderBrush="{StaticResource PopupEdge}" BorderThickness="0.75" Margin="0,0,10,12" Effect="{StaticResource PopupShadow}">
-                <StackPanel x:Name="WindowsPanel" Width="300"/>
+            <Border Background="{StaticResource PopupBg}" CornerRadius="18" Padding="6" BorderBrush="{StaticResource PopupEdge}" BorderThickness="0.75" Margin="0,0,10,12" Effect="{StaticResource PopupShadow}">
+                <ScrollViewer MaxHeight="460" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="WindowsPanel" Width="300"/>
+                </ScrollViewer>
             </Border>
         </Popup>
     </Grid>

@@ -393,7 +393,7 @@ namespace WinBar
             }
 
             /// <summary>
-            /// Letting the clip reach its end stops the session and blanks the video window for a moment,
+            /// Letting the clip reach its end stops the session and blanks the video window briefly,
             /// so jump back to the start just before the last frame instead.
             /// </summary>
             private const long LoopLead = 150 * 10_000;   // 150 ms in 100-ns units

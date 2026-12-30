@@ -224,6 +224,19 @@ internal static class UpgradeChecks
         initial.LaunchInbox = "next-save";
         initial.Save();
         Check(Config.Load().LaunchInbox == "next-save" && File.ReadAllText(backup).Contains("first-run"), "first save and restart");
+        // Existing installations can still carry the retired cross-app tab
+        // preference. Reading it must not mutate settings or affect previews.
+        foreach (var enabled in new[] { "true", "false" })
+        {
+            string legacy = $$"""{"WindowTabs":{{enabled}},"TopPinned":true,"DockPreviews":false,"LaunchInbox":"custom"}""";
+            File.WriteAllText(file, legacy);
+            var loaded = Config.Load();
+            Check(loaded.ReadOnlyReason == null && File.ReadAllText(file) == legacy, "Legacy settings changed on load.");
+            loaded.Save();
+            Check(!File.ReadAllText(file).Contains("\"WindowTabs\"") && File.ReadAllText(backup) == legacy &&
+                  Config.Load() is { TopPinned: true, DockPreviews: false, LaunchInbox: "custom" },
+                  "Removed preference leaked into a new save or disturbed another setting.");
+        }
         File.WriteAllText(file, current);
         File.WriteAllText(backup, old);
         Config stale;
@@ -269,6 +282,12 @@ internal static class UpgradeChecks
         LayoutHistory.Organize(groups[0]);
         cfg.Save();
         Check(groups[0].Items[0] == "dog.lnk" && cfg.Layout.Count == 1, "organize history");
+        string path = Path.Combine(Config.Dir, "config.json");
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Check(!cfg.Layout.Undo(cfg) && cfg.Layout.Count == 1 && !cfg.Layout.CanRedo &&
+                ReferenceEquals(groups, cfg.LaunchGroups) && groups[0].Items[0] == "dog.lnk", "failed undo rollback");
+        }
         Check(cfg.Layout.Undo(cfg) && cfg.LaunchGroups![0].Items[0] == "cat.jpg", "undo");
         Check(cfg.Layout.Undo(cfg, true) && cfg.LaunchGroups![0].Items[0] == "dog.lnk", "redo");
         cfg.LaunchGroups![0].Name = "renamed";
@@ -276,6 +295,19 @@ internal static class UpgradeChecks
         cfg.LaunchGroups[1].Items.Add("extra.txt");
         cfg.Save();
         Check(!cfg.Layout.Undo(cfg), "history kept across file changes");
+        groups = cfg.LaunchGroups;
+        cfg.TodoPanel.Collapsed = !cfg.TodoPanel.Collapsed;
+        bool collapsed = cfg.TodoPanel.Collapsed;
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            bool failed = false;
+            try { LayoutHistory.RestoreSnapshot(cfg, LayoutHistory.Snapshots().Single()); }
+            catch (IOException) { failed = true; }
+            Check(failed && ReferenceEquals(groups, cfg.LaunchGroups) && groups[0].Name == "renamed" &&
+                cfg.TodoPanel.Collapsed == collapsed, "failed snapshot rollback");
+        }
+        cfg.Save();
+        Check(Config.Load().LaunchGroups![0].Name == "renamed", "unrelated save retained original layout");
         LayoutHistory.RestoreSnapshot(cfg, LayoutHistory.Snapshots().Single());
         Check(cfg.LaunchGroups[0].Name == initial && cfg.LaunchGroups.SelectMany(g => g.Items)
             .Order().SequenceEqual(["cat.jpg","extra.txt"]), "snapshot resurrected a file or lost a new reference");
@@ -321,6 +353,19 @@ internal static class UpgradeChecks
     {
         var path = Path.Combine(Config.Dir, "expired-item.txt");
         File.WriteAllText(path, "a");
+        Check(!LaunchSearch.VisiblePath(path, true), "cold UI search probed synchronously");
+        var pending = new System.Windows.Threading.DispatcherFrame();
+        var deadline = Stopwatch.StartNew();
+        var pump = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        pump.Tick += (_, _) =>
+        {
+            if (deadline.ElapsedMilliseconds < 3000 && !LaunchSearch.VisiblePath(path, true)) return;
+            pump.Stop();
+            pending.Continue = false;
+        };
+        pump.Start();
+        System.Windows.Threading.Dispatcher.PushFrame(pending);
+        Check(LaunchSearch.VisiblePath(path, true), "cold UI path never appeared");
         Check(LaunchSearch.Exists(path), "initial lookup");
         File.Delete(path);
         LaunchSearch.Expire(path);
@@ -370,11 +415,28 @@ internal static class UpgradeChecks
         }
         CheckTileCache(launcher);
         launcher.Close();
+        var strip = new System.Windows.Window();
+        var top = new TopBar(strip);
+        var topField = typeof(App).GetField("_top", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var oldTop = topField.GetValue(System.Windows.Application.Current);
+        topField.SetValue(System.Windows.Application.Current, top);
+        var at = DateTimeOffset.UtcNow;
+        top.Journal.Update([
+            new(LiveSource.Codex, LivePhase.Waiting, at, ThreadId: "example", Title: "确认数据导出选项"),
+            new(LiveSource.Training, LivePhase.Running, at, InstanceId: "demo", Title: "模型训练",
+                Indicator: "第 45 步", Detail: "训练 2/4 轮 · 损失 0.425")
+                { Location = new TrainingLocation(Config.Dir, "demo", "demo.log"), Insight = "Loss 0.47 → 0.425" },
+            new(LiveSource.Edge, LivePhase.Complete, at)]);
+        try
+        {
         var select = typeof(SettingsWindow).GetMethod("Select", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        foreach (var section in new[] { "桌面", "隐私与提醒", "诊断", "动态壁纸" })
+        foreach (var section in new[] { "Dock 与顶栏", "桌面", "隐私与提醒", "诊断", "动态壁纸", "任务中心", "额度" })
         {
             var settings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), nonPublic:true)!;
-            select.Invoke(settings, [section]);
+            var filter = typeof(SettingsWindow).GetField("_taskFilter", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            filter.SetValue(null, section == "额度" ? "额度" : "全部");
+            select.Invoke(settings, [section == "额度" ? "任务中心" : section]);
+            filter.SetValue(null, "全部");
             var scroll = (System.Windows.Controls.ScrollViewer)typeof(SettingsWindow).GetField("_scroll", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(settings)!;
             var page = (System.Windows.FrameworkElement)scroll.Content;
             page.BeginAnimation(System.Windows.UIElement.OpacityProperty, null);
@@ -385,6 +447,13 @@ internal static class UpgradeChecks
             Check(content.ActualWidth > 0, "settings layout");
             Render(content, section);
             settings.Close();
+        }
+        }
+        finally
+        {
+            topField.SetValue(System.Windows.Application.Current, oldTop);
+            top.Close();
+            strip.Close();
         }
     }
 

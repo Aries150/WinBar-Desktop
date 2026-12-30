@@ -96,6 +96,11 @@ namespace WinBar
                 Rebuild();
                 GoogleAgenda.RefreshAutomatically();
             };
+            SizeChanged += (_, e) =>
+            {
+                if (!_month && (e.PreviousSize.Width == 0 || e.PreviousSize.Width >= 263) != (e.NewSize.Width >= 263))
+                    Rebuild();
+            };
             Loaded += (_, _) =>
             {
                 TodoStore.Changed += Rebuild;
@@ -186,7 +191,7 @@ namespace WinBar
             menu.IsOpen = true;
         }
 
-        private void BuildCalendar(HashSet<DateOnly> marked)
+        private void BuildCalendar(HashSet<DateOnly> marked, int countOpen)
         {
             _calendar.Children.Clear();
             var head = new DockPanel();
@@ -208,7 +213,9 @@ namespace WinBar
             else
                 Place(Tap(Label(DaysAhead == 0 ? "仅今天" : $"今 + {DaysAhead} 天", "Accent", 11),
                     "调整待办和日程的显示范围", RangeMenu), Dock.Right, 56);
-            var caption = Label(Anchor.ToString(Anchor.Year == _today.Year ? "M月" : "yy/M"), "Fg", 13);
+            var caption = Label(_month || _selected != null
+                ? Anchor.ToString(Anchor.Year == _today.Year ? "M月" : "yy/M")
+                : countOpen > 0 ? $"待办  {countOpen}" : "待办", "Fg", 13);
             caption.FontWeight = FontWeights.SemiBold;
             var arrow = Label(_month ? "\uE70E" : "\uE70D", "FgDim", 9);
             arrow.FontFamily = Font("IconFont");
@@ -220,9 +227,14 @@ namespace WinBar
             head.Children.Add(toggle);
             _calendar.Children.Add(head);
 
-            var week = new UniformGrid { Columns = 7 };
-            foreach (char c in "一二三四五六日") week.Children.Add(Label(c.ToString(), "FgDim", 11));
-            _calendar.Children.Add(week);
+            const string weekdays = "一二三四五六日";
+            bool inline = !_month && (ActualWidth == 0 || ActualWidth >= 263);
+            if (!inline)
+            {
+                var week = new UniformGrid { Columns = 7 };
+                foreach (char c in weekdays) week.Children.Add(Label(c.ToString(), "FgDim", 11));
+                _calendar.Children.Add(week);
+            }
             var days = new UniformGrid { Columns = 7 };
             var first = new DateOnly(Anchor.Year, Anchor.Month, 1);
             var start = Monday(_month ? first : Anchor);
@@ -239,7 +251,15 @@ namespace WinBar
                 };
                 var dot = new Ellipse { Height = 3, Width = 3, Margin = new Thickness(0, 1, 0, 1),
                     Fill = marked.Contains(d) ? Res("Accent") : Brushes.Transparent };
-                var cell = Tap(new StackPanel { Children = { disk, dot } }, d.ToString("yyyy年M月d日"), () => SelectDay(d));
+                var date = new StackPanel { Children = { disk, dot } };
+                FrameworkElement face = date;
+                if (inline)
+                {
+                    var day = Label(weekdays[i].ToString(), "FgDim", 10.5);
+                    day.Margin = new Thickness(0, 0, 2, 5);
+                    face = new StackPanel { Orientation = Orientation.Horizontal, Children = { day, date } };
+                }
+                var cell = Tap(face, d.ToString("yyyy年M月d日"), () => SelectDay(d));
                 cell.Padding = new Thickness(0);
                 days.Children.Add(cell);
             }
@@ -278,14 +298,15 @@ namespace WinBar
             var all = TodoStore.Items.Concat(GoogleAgenda.Tasks).ToList();
             var pending = all.Where(i => !i.Done).ToList();
             var events = GoogleAgenda.Events;
-            BuildCalendar(pending.Where(i => i.Day.HasValue).Select(i => i.Day!.Value).Concat(events.Select(e => e.Day)).ToHashSet());
+            var open = pending.Where(i => InRange(i.Day, _today, _selected, DaysAhead)).ToList();
+            BuildCalendar(pending.Where(i => i.Day.HasValue).Select(i => i.Day!.Value).Concat(events.Select(e => e.Day)).ToHashSet(), open.Count);
             _date.Content = DateLabel(Anchor).Title;
             _date.ToolTip = $"{Anchor:yyyy年M月d日} · 展开月历选择添加日期";
             _input.ToolTip = (GoogleAccount.Connected ? "保存到 Google Tasks 默认列表" : "保存在此电脑")
                 + " · WinBar 当天 12:00 提醒";
             _retry = null;
             if (TodoStore.LoadError is { } loadError)
-                _open.Children.Add(Tap(Label("本地待办读取失败 · 重试", "Danger", 11), loadError, TodoStore.RetryLoad));
+                _open.Children.Add(Tap(Label("本地待办已暂停 · 重新读取", "Danger", 11), loadError, TodoStore.RetryLoad));
             else if (TodoStore.Recovered)
                 _open.Children.Add(Label("本地待办已从上次备份恢复", "Warning", 11));
             if (GoogleAgenda.PendingChanges > 0)
@@ -307,7 +328,6 @@ namespace WinBar
                 warning.Children.Add(Tap(Label("账号设置", "FgDim", 11), error, () => SettingsWindow.ShowSettings("Google 日历")));
                 _open.Children.Add(warning);
             }
-            var open = pending.Where(i => InRange(i.Day, _today, _selected, DaysAhead)).ToList();
             var visibleEvents = events.Where(e => InRange(e.Day, _today, _selected, DaysAhead)).ToList();
             var days = open.Select(i => i.Day).Concat(visibleEvents.Select(e => (DateOnly?)e.Day)).Distinct().OrderBy(d => d ?? DateOnly.MaxValue);
             foreach (var day in days)

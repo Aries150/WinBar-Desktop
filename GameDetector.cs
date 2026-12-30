@@ -35,7 +35,7 @@ namespace WinBar
             "LockApp.exe", "TextInputHost.exe", "ScreenClippingHost.exe", "SnippingTool.exe",
         };
 
-        // Programs that go full screen for a moment or for work, never to play: screenshot tools draw a
+        // Programs that go full screen briefly or for work, never to play: screenshot tools draw a
         // full-screen layer to select from, presentations and video players fill the screen.
         internal static readonly HashSet<string> NotGames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -48,7 +48,7 @@ namespace WinBar
 
         /// <summary>
         /// A program judged a game only by filling the screen must keep doing so this long, so a
-        /// screenshot tool's selection layer or a short full-screen moment doesn't release the hotkeys.
+        /// screenshot tool's selection layer or a brief full-screen transition doesn't release the hotkeys.
         /// </summary>
         private static readonly TimeSpan FullScreenGrace = TimeSpan.FromSeconds(3);
         private static string? _coverExe;

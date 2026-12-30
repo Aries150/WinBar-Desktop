@@ -32,7 +32,7 @@ namespace WinBar
             return hit.File || hit.Folder;
         }
 
-        private static (bool File, bool Folder, long At) FileKind(string path)
+        private static (bool File, bool Folder, long At) FileKind(string path, bool defer = false)
         {
             long now = Environment.TickCount64;
             if (ExistsCache.TryGetValue(path, out var hit))
@@ -41,7 +41,20 @@ namespace WinBar
                 return hit;
             }
             if (ExistsCache.Count > 4096) ForgetExists();
+            if (defer)
+            {
+                if (Outstanding.Count < 128) Recheck(path, default, searchOnly: true);
+                return default;
+            }
+            Outstanding.Remove(path);
             return ExistsCache[path] = Probe(path);
+        }
+
+        internal static bool VisiblePath(string path, bool defer)
+        {
+            if (!defer || IsShellItem(path)) return Exists(path);
+            var hit = FileKind(path, defer: true);
+            return hit.File || hit.Folder;
         }
 
         internal static void RememberFile(FileSystemInfo entry)
@@ -50,7 +63,7 @@ namespace WinBar
             ExistsCache[entry.FullName] = (entry is FileInfo, entry is DirectoryInfo, Environment.TickCount64);
         }
 
-        internal static List<Item> Match(string q, IEnumerable<Item> known, IEnumerable<Item> disk)
+        internal static List<Item> Match(string q, IEnumerable<Item> known, IEnumerable<Item> disk, bool defer = false)
         {
             // Apps and grouped items first, then whole-disk hits from Everything. A drive prefix or a
             // --fold / --doc suffix narrows the search to files, so the app list is skipped then.
@@ -61,14 +74,14 @@ namespace WinBar
                 // Also match packaged apps by identifier when their display name differs.
                 .Select(i => (Item: i, Rank: Rank(i.Name, text) is >= 0 and var r ? r
                     : i.Path.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase) && i.Path.Contains(text, StringComparison.OrdinalIgnoreCase) ? 3 : -1))
-                .Where(r => r.Rank >= 0 && (!r.Item.GroupReference || Exists(r.Item.Path)))
+                .Where(r => r.Rank >= 0 && (!r.Item.GroupReference || VisiblePath(r.Item.Path, defer)))
                 .GroupBy(r => r.Item.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
                 .OrderBy(r => r.Rank).ThenByDescending(r => SearchMemory.Frecency(r.Item.Path))
                 .Select(r => r.Item).ToList();
             // What was opened before after typing these words comes first, straight from memory
             // (so without waiting for Everything), if it still exists and fits a drive/kind filter.
             var byPath = local.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase);
-            var remembered = SearchHistory(query)
+            var remembered = SearchHistory(query, defer)
                 .Select(m => byPath.TryGetValue(m.Path, out var i) ? i : new Item(m.Name, m.Path, Disk: !IsShellItem(m.Path)));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             return remembered.Concat(local).Concat(disk).Where(i => seen.Add(i.Path)).ToList();
@@ -136,15 +149,15 @@ namespace WinBar
         internal static bool IsShellItem(string path) =>
             path.StartsWith("::") || path.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase);
 
-        internal static List<(string Path, string Name)> SearchHistory((string Text, char? Drive, string? Kind) query) =>
-            SearchMemory.ForQuery(query.Text, 8, path => FitsFilter(path, query.Drive, query.Kind) && Exists(path));
+        internal static List<(string Path, string Name)> SearchHistory((string Text, char? Drive, string? Kind) query, bool defer = false) =>
+            SearchMemory.ForQuery(query.Text, 8, path => FitsFilter(path, query.Drive, query.Kind, defer) && VisiblePath(path, defer));
 
         /// <summary>Whether a remembered item fits a "d:" drive prefix or a --fold / --doc suffix.</summary>
-        private static bool FitsFilter(string path, char? drive, string? kind)
+        private static bool FitsFilter(string path, char? drive, string? kind, bool defer = false)
         {
             if (drive != null && !path.StartsWith(drive + ":", StringComparison.OrdinalIgnoreCase)) return false;
-            if (kind == "fold") return !IsShellItem(path) && FileKind(path).Folder;
-            if (kind == "doc") return !IsShellItem(path) && DocumentExtensions.Contains(System.IO.Path.GetExtension(path)) && FileKind(path).File;
+            if (kind == "fold") return !IsShellItem(path) && FileKind(path, defer).Folder;
+            if (kind == "doc") return !IsShellItem(path) && DocumentExtensions.Contains(System.IO.Path.GetExtension(path)) && FileKind(path, defer).File;
             return true;
         }
 

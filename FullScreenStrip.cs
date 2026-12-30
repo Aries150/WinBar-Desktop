@@ -95,13 +95,13 @@ namespace WinBar
 
         /// <summary>
         /// True when the foreground window (another app's) is maximized, full screen, or otherwise fills the
-        /// work area of its monitor (e.g. a window-tab group in its full-screen frame). The bars then only
-        /// come out on a click on the edge, so dragging a scroll bar or reaching for a corner doesn't pop them up.
+        /// work area of its monitor. The bars then only come out on an edge click, so dragging a scroll bar
+        /// or reaching for a corner doesn't pop them up.
         /// </summary>
         private static long _fillsAt;
         private static bool _fills;
 
-        /// <summary>Like <see cref="ForegroundFillsScreenNow"/>, reused for a moment: both bars ask on every tick.</summary>
+        /// <summary>Like <see cref="ForegroundFillsScreenNow"/>, reused briefly: both bars ask on every tick.</summary>
         public static bool ForegroundFillsScreen()
         {
             long now = Environment.TickCount64;
@@ -114,7 +114,7 @@ namespace WinBar
 
         /// <summary>
         /// True when the foreground window covers its whole monitor without being maximized (a borderless or
-        /// full-screen game or video). Reused for a moment like <see cref="ForegroundFillsScreen"/>.
+        /// full-screen game or video). Reused briefly like <see cref="ForegroundFillsScreen"/>.
         /// </summary>
         public static bool ForegroundCoversMonitor()
         {
