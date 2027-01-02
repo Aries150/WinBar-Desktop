@@ -6,7 +6,8 @@
 
 <p align="center">
   Windows 桌面的灵动岛、Dock 和启动台<br>
-  <sub>Windows x64　·　.NET 10　·　MIT</sub>
+  <strong>v1.0.0</strong>　·　仅支持 Windows 10 / 11 x64　·　MIT<br>
+  <a href="https://github.com/Aries150/WinBar-Desktop/releases/download/v1.0.0/WinBar-1.0.0-win-x64.msi"><strong>下载安装包 (.msi)</strong></a>　·　<a href="https://github.com/Aries150/WinBar-Desktop/releases/tag/v1.0.0">发行说明与校验值</a>
 </p>
 
 <p align="center">
@@ -55,17 +56,15 @@ WinBar 用顶栏和 Dock 接替 Windows 任务栏。写代码时，抬眼就能�
 > [!IMPORTANT]
 > WinBar 运行时会隐藏 Windows 任务栏，默认用桌面分组接替原生图标。要恢复原有任务栏和桌面图标的显示状态，请右键顶栏空白处，选择 **WinBar 设置 → 关于 → 退出**。界面无响应时，参见[应急恢复](#应急恢复)。
 
-在 Windows x64 上安装 .NET 10 SDK 和对应的 Windows 桌面运行时。用 PowerShell 在仓库根目录构建应用。
+### 首次安装
 
-```powershell
-dotnet build .\WinBar.csproj -c Release
-```
+1. 在 [v1.0.0 发行页](https://github.com/Aries150/WinBar-Desktop/releases/tag/v1.0.0) 的 **Assets** 下载 **WinBar-1.0.0-win-x64.msi**。GitHub 自动生成的 Source code 压缩包供开发者使用。
+2. 双击 MSI，按系统提示确认。程序只装到当前用户的 `%LOCALAPPDATA%\Programs\WinBar`，内含 .NET 10 桌面运行时。无需另装 SDK、Python、Everything 或 OneCommander，无需登录账号。
+3. 安装完成后打开「开始 → WinBar → WinBar 设置」。安装本身不会改变桌面，启动程序后才会接管任务栏。登录时自动启动默认关闭，需要时可在「通用」开启。
 
-构建成功后，运行下面的命令启动 WinBar 并打开设置。如果已有实例运行，`--settings` 会打开该实例的设置。
+仅支持 **Windows 10（版本 2004，内部版本 19041 起）或 Windows 11 的 x64 桌面系统**。按 `Win + R` 输入 `winver` 查看版本，在「设置 → 系统 → 系统信息」确认处理器类型。没有为 ARM64、32 位 Windows、macOS 或 Linux 提供安装包。
 
-```powershell
-& .\bin\Release\net10.0-windows10.0.19041.0\WinBar.exe --settings
-```
+### 先试三个操作
 
 1. **呼出顶栏和 Dock。** 鼠标移到屏幕顶部中间呼出顶栏，靠近右边缘呼出 Dock。点图钉可让它们保持显示。
 2. **试试横排 Dock。** 在「设置 → Dock 与顶栏」把位置从默认的「右边」改为「下边」，就能得到封面里的横排布局。改动后 WinBar 会重启一次。
@@ -82,14 +81,27 @@ dotnet build .\WinBar.csproj -c Release
 
 </details>
 
-<details>
-<summary>部署到固定目录、开机自启动与更新</summary>
+### 更新、卸载与换电脑
 
-- 构建产物在 `bin\Release\net10.0-windows10.0.19041.0`。首次部署请复制整个输出目录的内容，保留依赖和 `runtimes` 子目录。
-- 需要从「设置 → 通用」启用开机自启动时，请把程序放在 `%LOCALAPPDATA%\Programs\WinBar\WinBar.exe`。直接从构建目录运行也能使用桌面功能。
-- 更新前，先在「设置 → 关于」确认数据位置。正常退出，确认主进程和守护进程都已退出，再备份程序和数据、替换程序文件。保留安装目录中的 `data`，不要用开发版的数据覆盖它。
+- **退出**　右键顶栏空白处，进入「WinBar 设置 → 关于 → 退出」，等 Windows 任务栏恢复。更新和卸载前先完成同步并正常退出。界面无响应时按[应急恢复](#应急恢复)操作。
+- **更新**　先备份[数据目录](#数据与恢复)，再运行新版 MSI。曾手动复制过旧版的用户，请先移出固定目录里的旧程序文件并保留 `data`，避免新旧依赖混用。同一会话只能运行一个 WinBar 实例。
+- **卸载**　从开始菜单搜索 **卸载 WinBar**，确认卸载。也可以在 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」）中选择 WinBar。仅删除安装包管理的文件和快捷方式，尝试清理本安装的登录任务。默认保留 `%LOCALAPPDATA%\Programs\WinBar\data` 里的待办、布局和设置。要彻底清除本地数据，请先确认同步及备份，再手动删除该数据目录。
+- **换电脑**　在新电脑重新安装。先前的固定应用、壁纸、下载和训练目录可能指向旧盘符，请重新选择。Google 授权与当前 Windows 用户绑定，换机需要重新授权。请勿分享整个安装目录、日志或配置。投屏前可在启动台输入 `>开启演示保护`，隐藏剪贴板预览、通知和活动标题。
 
-</details>
+### 安装与启动常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| Windows 提示未知发布者 | v1.0.0 未做代码签名。确认来自本仓库的 Releases，在下载目录运行下方命令，对照发行页的 SHA-256。来源不明、校验不符或单位策略禁止时请停止安装，无需关闭系统防护。 |
+| 安装后没有窗口 | 先从开始菜单启动「WinBar 设置」。如果已有其他副本运行，先在原副本的「关于」页退出，再打开安装版。 |
+| 提示缺少 DLL 或运行时 | 确认启动的是安装版，没有把 WinBar.exe 单独移出目录。退出后用原 MSI 修复或重新安装。 |
+| 卸载没有完成 | 如果 WinBar 没有响应，先用[应急恢复](#应急恢复)还原系统桌面，再重试。文件损坏时先用原 MSI 修复。仍无法修复时，确认已退出且已关闭开机自启动，在原安装包所在目录运行 `msiexec.exe /x WinBar-1.0.0-win-x64.msi WINBARSKIPCLEANUP=1`。这会跳过退出和登录任务清理，请检查任务计划程序中是否还留有指向该安装目录的 WinBar 任务。 |
+| 无法使用开机自启动 | 确认运行的是固定目录下的安装版。检查任务计划程序是否可用、是否已有其他程序占用同名任务。 |
+| 文件搜索、动态壁纸或云同步不可用 | 全盘搜索需要 Everything；视频壁纸需要可用的 Windows 媒体组件和编解码器；Google 同步需自行配置。均可稍后设置。 |
+
+```powershell
+Get-FileHash .\WinBar-1.0.0-win-x64.msi -Algorithm SHA256
+```
 
 ## 灵动岛
 
@@ -128,7 +140,7 @@ dotnet build .\WinBar.csproj -c Release
 - **百度网盘**　若文件保存在其他位置，进入「WinBar 设置 → Dock 与顶栏 → 额外下载目录」添加实际保存文件的目录。支持新版客户端的 `.baiduyun.p.downloading` 临时文件。已有对话在运行时，新开始的下载会在胶囊里短暂显示，待回复和完成提醒优先。
 - **识别边界**　目录监听只观察临时文件变化和改名，不读取下载内容。只有临时文件信号时不推算百分比，共用目录可能显示为「浏览器」。只有在应用明确报告 100%，或临时文件改名后能确认正式文件存在时，才提示完成。仅删除、取消和关闭窗口都不算完成。未上报进度、未写入已监听目录的任务可能无法显示。
 - **文件操作**　复制、移动等系统文件操作可以在灵动岛中查看进度。优先使用窗口报告的进度，未提供时尝试从 Windows 文件操作窗口的标题中提取百分比。不会显示文件名或路径。没有弹出进度窗口的瞬时操作可能不会出现。
-- **磁盘插拔**　接入本地磁盘时显示盘符和可用空间。只有这一项活动时，点击灵动岛直接用 OneCommander 打开磁盘。多项活动时展开并点击对应盘符。指针停在胶囊上或详情展开时，磁盘入口会保留。启动失败会显示提示。移除时短暂提醒，启动时已有的盘符不会逐个提醒。只在启动和收到设备变更广播时检查本地盘符。已添加的额外下载目录在对应盘符重新接入后恢复监听，不会自动遍历整个 U 盘。文件操作与磁盘插拔都可以在「Dock 与顶栏」中单独关闭。
+- **磁盘插拔**　接入本地磁盘时显示盘符和可用空间。只有这一项活动时，点击灵动岛打开磁盘（未安装 OneCommander 时使用 Windows 文件资源管理器）。多项活动时展开并点击对应盘符。指针停在胶囊上或详情展开时，磁盘入口会保留。启动失败会显示提示。移除时短暂提醒，启动时已有的盘符不会逐个提醒。只在启动和收到设备变更广播时检查本地盘符。已添加的额外下载目录在对应盘符重新接入后恢复监听，不会自动遍历整个 U 盘。文件操作与磁盘插拔都可以在「Dock 与顶栏」中单独关闭。
 
 </details>
 
@@ -180,7 +192,7 @@ dotnet build .\WinBar.csproj -c Release
 
 待办支持「今天」「明天」「后天」，省略日期就记在今天。
 
-在「设置 → 通用 → 启动台快捷目录」输入名称，选择本地文件夹即可添加自定义入口。例如将项目目录命名为「毕设」，以后输入 `>毕设` 就能打开。最多添加 32 个，演示保护时隐藏。只支持目录定位，不执行任意脚本。
+在「设置 → 通用 → 启动台快捷目录」输入名称，选择本地文件夹即可添加自定义入口。例如将项目目录命名为「相册」，以后输入 `>相册` 就能打开。最多添加 32 个，演示保护时隐藏。只支持目录定位，不执行任意脚本。
 
 ### 搜索文件
 
@@ -356,6 +368,31 @@ dotnet build .\WinBar.csproj -c Release
 守护进程通常会在 5 秒内处理恢复请求。该命令不会另开桌面实例或强制结束卡住的进程。主界面恢复响应后会自行退出。如果没有手动请求，界面持续约半分钟无响应时，守护进程也会尝试恢复桌面。若两个进程都已退出而桌面仍未恢复，可在任务管理器中重新启动「Windows 资源管理器」。
 
 ## 开发与测试
+
+在 Windows x64 上安装 .NET 10 SDK 和对应的 Windows 桌面运行时。用 PowerShell 在仓库根目录构建应用。
+
+```powershell
+dotnet build .\WinBar.csproj -c Release
+```
+
+构建成功后，运行下面的命令启动 WinBar 并打开设置。如果已有实例运行，`--settings` 会打开该实例的设置。
+
+```powershell
+& .\bin\Release\net10.0-windows10.0.19041.0\WinBar.exe --settings
+```
+
+构建目录下的程序仅供调试，开机自启动需要使用固定安装目录。要制作与正式版相同结构的 MSI，请在 Windows x64 上使用 PowerShell 7 和 WiX CLI 5.0.2，在仓库根目录运行以下命令。产物及 SHA-256 位于 `bin\packages`，分发时请勿附带开发环境的其他文件。
+
+```powershell
+dotnet tool install wix --version 5.0.2 --tool-path .\bin\wix
+.\tools\Build-Release.ps1 -Wix .\bin\wix\wix.exe
+```
+
+要验证安装版能否加载界面资源和 SQLite，执行下方命令。该检查不接管桌面，返回 `0` 表示通过。
+
+```powershell
+(Start-Process "$env:LOCALAPPDATA\Programs\WinBar\WinBar.exe" -ArgumentList '--check-install' -WindowStyle Hidden -Wait -PassThru).ExitCode
+```
 
 WinBar 使用 C#、WPF 和 .NET 10。用 PowerShell 7 在仓库根目录运行[测试脚本](tools/Test-WinBar.ps1)。
 

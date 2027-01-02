@@ -171,7 +171,7 @@ internal sealed class ActivityFeed : IDisposable
         {
             Updated = now, Phase = launched ? LivePhase.Connected : LivePhase.Error,
             Indicator = launched ? "已发送" : "打开失败",
-            Detail = launched ? "已发送至 OneCommander" : "请检查磁盘连接和 OneCommander"
+            Detail = launched ? "已发送至文件管理器" : "请检查磁盘连接和文件管理器"
         };
         ShowHardware(result);
         return result;

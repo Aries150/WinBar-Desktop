@@ -279,7 +279,7 @@ namespace WinBar
             if (!App.Config.PresentationPrivacy && !TodoReminder.Locked)
             {
                 var commands = App.Config.FolderCommands;
-                var alias = new TextBox { Width = 148, Style = TextBoxStyle(), Tag = "如  毕设" };
+                var alias = new TextBox { Width = 148, Style = TextBoxStyle(), Tag = "如  相册" };
                 void Pick()
                 {
                     string key = alias.Text.Trim();
@@ -297,7 +297,7 @@ namespace WinBar
                 var editor = new StackPanel { Orientation = Orientation.Horizontal };
                 editor.Children.Add(alias);
                 editor.Children.Add(Buttons(("选目录", commands.Count < 32 ? Pick : null)));
-                page.Children.Add(Card(Row("输入名称", "例如在启动台输入 >毕设 直达项目目录", editor)));
+                page.Children.Add(Card(Row("输入名称", "例如在启动台输入 >相册 直达项目目录", editor)));
                 if (commands.Count > 0) page.Children.Add(Card(commands.Select(pair =>
                     Row(">" + pair.Key, pair.Value, Buttons(("移除", () =>
                     {

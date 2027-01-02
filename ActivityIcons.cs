@@ -293,7 +293,7 @@ internal static class ActivityTarget
         {
             var disk = new DriveInfo(root);
             if (disk.DriveType is not (DriveType.Fixed or DriveType.Removable) || !disk.IsReady) return false;
-            return (launch ?? Launchpad.OpenInFileManager)(root);
+            return (launch ?? Launchpad.OpenFolder)(root);
         }
         catch (Exception e) { Config.Log("Open drive: " + e.GetType().Name); return false; }
     }

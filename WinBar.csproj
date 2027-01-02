@@ -2,6 +2,10 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <Version>1.0.0</Version>
+    <Company>WinBar contributors</Company>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -15,9 +19,12 @@
   </PropertyGroup>
 
   <!-- Avoid pinning the installed app to the preview SDK's CLR and WPF runtime. -->
-  <Target Name="UseStableDesktopRuntime" BeforeTargets="ProcessFrameworkReferences" Condition="$(NETCoreSdkVersion.Contains('preview'))">
+  <Target Name="UseStableDesktopRuntime" BeforeTargets="ProcessFrameworkReferences" Condition="$(NETCoreSdkVersion.Contains('preview')) or '$(WinBarRuntimeVersion)' != ''">
+    <PropertyGroup>
+      <WinBarRuntimeVersion Condition="'$(WinBarRuntimeVersion)' == ''">10.0.0</WinBarRuntimeVersion>
+    </PropertyGroup>
     <ItemGroup>
-      <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="10.0.0" />
+      <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App" RuntimeFrameworkVersion="$(WinBarRuntimeVersion)" />
     </ItemGroup>
   </Target>
 

@@ -1,0 +1,51 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="WinBar" Version="$(Version)" Manufacturer="WinBar contributors"
+           Scope="perUser" Language="2052" Codepage="65001" InstallerVersion="500"
+           UpgradeCode="01FBA7E6-F17D-4B73-8B35-30B686AF1A79">
+    <SummaryInformation Description="WinBar for Windows x64" Codepage="1252" />
+    <MajorUpgrade DowngradeErrorMessage="已有较新版本的 WinBar，请先卸载再安装旧版本。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Aries150/WinBar-Desktop" />
+    <Property Id="ARPPRODUCTICON" Value="WinBarIcon" />
+    <Icon Id="WinBarIcon" SourceFile="WinBar.ico" />
+    <Property Id="BUILDNUMBER">
+      <RegistrySearch Id="Build" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="EXISTINGWINBAR">
+      <DirectorySearch Id="ExistingFolder" Path="[LocalAppDataFolder]Programs\WinBar" Depth="0">
+        <FileSearch Id="ExistingProgram" Name="WinBar.exe" />
+      </DirectorySearch>
+    </Property>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT EXISTINGWINBAR"
+            Message="安装目录已有手动部署的 WinBar。请先退出、备份 data 并移出旧版程序文件，再重新安装。" />
+    <Launch Condition="Installed OR (VersionNT64 &gt;= 603 AND NOT MsiARM64 AND BUILDNUMBER &gt;= &quot;19041&quot;)"
+            Message="WinBar 仅支持 Windows 10（19041 或更新版本）或 Windows 11 的 x64 电脑。" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="AppDir" Name="WinBar" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MenuDir" Name="WinBar">
+        <Component Id="Menu" Guid="95C02D35-F8E6-43C8-AF26-D644C1947185">
+          <Shortcut Id="StartWinBar" Name="WinBar" Target="[#WinBarExe]" WorkingDirectory="AppDir" Icon="WinBarIcon" />
+          <Shortcut Id="Settings" Name="WinBar 设置" Target="[#WinBarExe]" Arguments="--settings" WorkingDirectory="AppDir" Icon="WinBarIcon" />
+          <Shortcut Id="Uninstall" Name="卸载 WinBar" Target="[SystemFolder]msiexec.exe" Arguments="/x [ProductCode]" WorkingDirectory="SystemFolder" />
+          <RemoveFolder Id="RemoveMenu" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\WinBarDesktop\Installer" Name="Menu" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <!-- Only invoke an existing installed copy. Allow manual recovery if its runtime is damaged. -->
+    <CustomAction Id="PrepareRemoval" FileRef="WinBarExe" ExeCommand="--prepare-uninstall" Execute="immediate" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="PrepareRemoval" After="InstallValidate" Condition="Installed AND REMOVE=&quot;ALL&quot; AND EXISTINGWINBAR AND NOT UPGRADINGPRODUCTCODE AND NOT WINBARSKIPCLEANUP" />
+    </InstallExecuteSequence>
+    <Feature Id="WinBar" Title="WinBar">
+      <ComponentRef Id="Menu" />
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+  </Package>
+</Wix>

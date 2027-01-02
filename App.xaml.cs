@@ -52,6 +52,38 @@ namespace WinBar
         protected override void OnStartup(StartupEventArgs e)
         {
             if (_resourcesOnly) return;
+            if (e.Args is ["--check-install"])
+            {
+                // Load desktop resources and native SQLite without taking over Explorer.
+                try
+                {
+                    Theme.Load(this, "dark");
+                    using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+                    db.Open();
+                    Shutdown(0);
+                }
+                catch { Shutdown(1); }
+                return;
+            }
+            if (e.Args is ["--prepare-uninstall"])
+            {
+                if (!Autostart.IsInstalled) { Shutdown(1); return; }
+                if (EventWaitHandle.TryOpenExisting(InstalledExitEvent, out var signal))
+                {
+                    using (signal) signal.Set();
+                    // Wait for graceful cleanup of the installed app and its watchdog only.
+                    var deadline = Stopwatch.StartNew();
+                    while (InstalledCopyRunning() && deadline.Elapsed < TimeSpan.FromSeconds(12))
+                        Thread.Sleep(150);
+                }
+                if (InstalledCopyRunning()) { Shutdown(2); return; }
+                try { Autostart.RemoveInstalledTask(); }
+                catch (Exception ex) { Config.Log("Remove startup task: " + ex.Message); }
+                try { Autostart.RemoveLegacyShortcutAsync().GetAwaiter().GetResult(); }
+                catch (Exception ex) { Config.Log("Remove startup shortcut: " + ex.Message); }
+                Shutdown(0);
+                return;
+            }
             if (e.Args is ["--restore"])
             {
                 Shutdown(ShellWatchdog.RequestRestore() ? 0 : 1);
@@ -226,6 +258,27 @@ namespace WinBar
             else if (showSettingsAtStart) SettingsWindow.ShowSettings();
         }
 
+        private const string InstalledExitEvent = "WinBar.Desktop.InstalledExit";
+
+        private static bool InstalledCopyRunning()
+        {
+            bool running = false;
+            foreach (var p in Process.GetProcessesByName("WinBar"))
+            {
+                using (p)
+                {
+                    try
+                    {
+                        if (p.Id != Environment.ProcessId &&
+                            string.Equals(p.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                            running = true;
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                }
+            }
+            return running;
+        }
+
         private const string SettingsEventName = "WinBar.ShowSettings";
         internal static bool SafeMode { get; private set; }
         private bool showSettingsAtStart;
@@ -235,9 +288,18 @@ namespace WinBar
             var ev = new EventWaitHandle(false, EventResetMode.AutoReset, SettingsEventName);
             var thread = new Thread(() =>
             {
-                while (ev.WaitOne())
+                using var exit = Autostart.IsInstalled
+                    ? new EventWaitHandle(false, EventResetMode.AutoReset, InstalledExitEvent) : null;
+                WaitHandle[] requests = exit == null ? [ev] : [ev, exit];
+                while (!_cleanedUp)
                 {
+                    int request = WaitHandle.WaitAny(requests);
                     if (_cleanedUp) return;
+                    if (request == 1)
+                    {
+                        Dispatcher.BeginInvoke(() => { if (!Exiting) ExitWinBar(); });
+                        return;
+                    }
                     Dispatcher.BeginInvoke(() => SettingsWindow.ShowSettings());
                 }
             }) { IsBackground = true, Name = "WinBar settings requests" };

@@ -392,10 +392,10 @@ internal static class TrainingChecks
         Check(journal.History.Count == 1 && !journal.Muted(two), "failure lost");
         journal.Clear();
         Check(journal.History.Count == 0 && journal.Current.Length == 0 && !journal.Pinned(two), "privacy cleanup");
-        App.Config.FolderCommands.Add("研究测试", Config.Dir);
-        Check(QuickActions.Results(">研究测试").Count == 1, "missing custom folder");
+        App.Config.FolderCommands.Add("样例目录", Config.Dir);
+        Check(QuickActions.Results(">样例目录").Count == 1, "missing custom folder");
         App.Config.PresentationPrivacy = true;
-        Check(QuickActions.Results(">研究测试").Count == 0, "privacy exposed custom folder");
+        Check(QuickActions.Results(">样例目录").Count == 0, "privacy exposed custom folder");
         App.Config.PresentationPrivacy = false;
         App.Config.FolderCommands.Clear();
         Check(QuickActions.Results(">训练").Count > 0 && QuickActions.Results(">额度").Count > 0, "command routing");

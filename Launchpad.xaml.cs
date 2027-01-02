@@ -952,6 +952,17 @@ namespace WinBar
         /// </summary>
         internal static bool OpenInFileManager(string folder) => StartOneCommander(folder, folder);
 
+        internal static bool OpenFolder(string folder)
+        {
+            if (OpenInFileManager(folder)) return true;
+            using var process = Process.Start(ExplorerFolderCommand(folder));
+            return process != null;
+        }
+
+        internal static ProcessStartInfo ExplorerFolderCommand(string folder) =>
+            new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
+                { UseShellExecute = false, ArgumentList = { folder } };
+
         private static string? LnkTarget(string lnk)
         {
             try

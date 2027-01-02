@@ -47,9 +47,7 @@ internal static class QuickActions
             if (App.Exiting || personal && (TodoReminder.Locked || App.Config.PresentationPrivacy)) return;
             if (kind == 1)
             {
-                if (Launchpad.OpenInFileManager(path)) return;
-                string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-                using var process = Process.Start(new ProcessStartInfo(explorer) { UseShellExecute = false, ArgumentList = { path } });
+                if (!Launchpad.OpenFolder(path)) MessageBox.Show("文件管理器未能打开。", "WinBar");
             }
             else if (kind == 2) Launchpad.RevealInFileManager(path);
             else MessageBox.Show("路径不存在或暂时无法访问。", "WinBar");
@@ -101,7 +99,7 @@ internal static class QuickActions
                     Command(name, icon, () => App.TopBar?.OpenPanel(name));
                 if (App.Wallpaper.IsRunning && !App.Wallpaper.StaticImage)
                     Command(App.Wallpaper.Paused ? "继续壁纸" : "暂停壁纸", "\uE768", App.Wallpaper.TogglePause);
-                Command("用户目录 · OneCommander", "\uE8B7", () => Navigate(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+                Command("打开用户目录", "\uE8B7", () => Navigate(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
                 Command("文档文件夹", "\uE8B7", () => Navigate(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)));
                 Command("桌面文件夹", "\uE8B7", () => Navigate(Launchpad.UserDesktop));
                 Command("下一张壁纸", "\uE893", WallpaperRotation.Next);

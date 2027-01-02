@@ -4,7 +4,7 @@
 
 ## 新的 Python 训练入口
 
-将仓库里的 [winbar_training.py](../tools/winbar_training.py) 复制到 WinBar.exe 同级的 `tools` 子目录。以下示例使用固定安装目录 `%LOCALAPPDATA%\Programs\WinBar`，便携版请换成实际目录。只用 Python 标准库。把下面的可选适配放在入口层，按原训练逻辑替换示例中的 train_step。训练失败会继续抛出原异常。只在主进程或 rank 0 上报。
+安装包已包含上报工具。从源码构建时，将仓库里的 [winbar_training.py](../tools/winbar_training.py) 复制到 WinBar.exe 同级的 `tools` 子目录。以下示例使用固定安装目录 `%LOCALAPPDATA%\Programs\WinBar`，便携版请换成实际目录。只用 Python 标准库。把下面的可选适配放在入口层，按原训练逻辑替换示例中的 train_step。训练失败会继续抛出原异常。只在主进程或 rank 0 上报。
 
 ~~~python
 import os

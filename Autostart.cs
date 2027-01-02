@@ -32,6 +32,14 @@ namespace WinBar
             return true;
         });
 
+        // Called only by the per-user installer. Never remove another copy's startup task.
+        internal static void RemoveInstalledTask()
+        {
+            if (!IsInstalled) return;
+            dynamic folder = Connect().GetFolder(@"\");
+            if (GetWinBarTask(folder, ignoreOther: true) != null) folder.DeleteTask(TaskName, 0);
+        }
+
         public static Task<bool> IsEnabledAsync() => RunAsync(() =>
         {
             if (!IsInstalled) return false;
@@ -94,7 +102,7 @@ namespace WinBar
             return service;
         }
 
-        private static object? GetWinBarTask(dynamic folder)
+        private static object? GetWinBarTask(dynamic folder, bool ignoreOther = false)
         {
             dynamic task;
             try { task = folder.GetTask(TaskName); }
@@ -105,7 +113,10 @@ namespace WinBar
             if ((int)actions.Count != 1 || (int)actions.Item(1).Type != 0 ||
                 !string.Equals((string)actions.Item(1).Path, InstalledExe, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals((string)actions.Item(1).Arguments, StartupArgument, StringComparison.OrdinalIgnoreCase))
+            {
+                if (ignoreOther) return null;
                 throw new InvalidOperationException("计划任务 WinBar 已被其他程序占用。");
+            }
             return task;
         }
     }

@@ -231,6 +231,10 @@ internal static class TransferChecks
         var sent = feed.DriveResult(attached, true, now.AddSeconds(63));
         Check(sent?.Status == "已发送" && Poll(65).Single() == sent && Poll(69).Length == 0,
             "drive feedback missing or stuck");
+        var folderCommand = Launchpad.ExplorerFolderCommand(@"C:\演示 文件夹\");
+        Check(folderCommand.FileName == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")
+            && !folderCommand.UseShellExecute && folderCommand.ArgumentList.Single() == @"C:\演示 文件夹\",
+            "Explorer fallback must preserve spaces, Unicode and the trailing separator");
         string? requested = null;
         bool Capture(string path) { requested = path; return true; }
         char local = Path.GetPathRoot(Config.Dir)![0];
