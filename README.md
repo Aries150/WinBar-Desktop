@@ -4,6 +4,8 @@
 
 <h1 align="center">WinBar</h1>
 
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
+
 <p align="center">
   Windows 桌面的灵动岛、Dock 和启动台<br>
   <strong>v1.0.0</strong>　·　仅支持 Windows 10 / 11 x64　·　MIT<br>
@@ -44,10 +46,17 @@ WinBar 用顶栏和 Dock 接替 Windows 任务栏。写代码时，抬眼就能�
   <img src="docs/images/desktop-dark.webp" width="100%" alt="WinBar 桌面全景。顶部显示系统状态，底部是横排 Dock，左侧是应用分组，右侧是待办和通知">
 </picture>
 
-<p align="center">
-  <a href="docs/images/desktop-light.webp">浅色大图</a> ·
-  <a href="docs/images/desktop-dark.webp">深色大图</a>
-</p>
+<details>
+<summary>展开对比浅色与深色桌面</summary>
+
+上图跟随页面主题，下图展示另一种配色。再次点击标题即可收起。
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/desktop-dark.webp">
+  <img src="docs/images/desktop-light.webp" width="100%" alt="同一桌面布局的另一种配色，可与上图对比">
+</picture>
+
+</details>
 
 配图由 WinBar 控件和虚构数据离屏渲染，图标、壁纸与窗口场景为演示素材。图中数值仅作示例。
 
@@ -63,6 +72,13 @@ WinBar 用顶栏和 Dock 接替 Windows 任务栏。写代码时，抬眼就能�
 3. 安装完成后打开「开始 → WinBar → WinBar 设置」。安装本身不会改变桌面，启动程序后才会接管任务栏。登录时自动启动默认关闭，需要时可在「通用」开启。
 
 仅支持 **Windows 10（版本 2004，内部版本 19041 起）或 Windows 11 的 x64 桌面系统**。按 `Win + R` 输入 `winver` 查看版本，在「设置 → 系统 → 系统信息」确认处理器类型。没有为 ARM64、32 位 Windows、macOS 或 Linux 提供安装包。
+
+### 非中文系统与跨时区使用
+
+- **界面语言**　v1.0.0 的菜单和设置使用简体中文。页首的 English 切换的是说明文档。英文版附有常用菜单的中英对照。
+- **字体**　无需安装苹方。WinBar 会尝试使用微软雅黑 UI 和 Segoe UI。如果汉字显示为方框，请参照 [Microsoft 字体指南](https://learn.microsoft.com/windows/deployment/windows-missing-fonts) 添加简体中文语言支持，再重启 WinBar。
+- **时区**　时钟和定时日程按 Windows 本地时间显示。跨时区或夏令时回拨后，建议正常退出并重新打开 WinBar，联网刷新 Google 日历。离线缓存可能仍显示旧时区时间。待办按日期保存，不随时差移动。
+- **日历**　如果系统采用非公历，v1.0.0 的月份标题可能和日期格不一致。遇到这一情况时，请以原日历中的日期为准。
 
 ### 先试三个操作
 
